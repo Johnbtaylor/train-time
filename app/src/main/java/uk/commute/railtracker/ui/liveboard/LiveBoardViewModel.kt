@@ -25,7 +25,7 @@ import uk.commute.railtracker.data.RefreshOutcome
 import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.preferences.PreferencesRepository
 import uk.commute.railtracker.data.preferences.SwapResult
-import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.model.UserPreferences
 import uk.commute.railtracker.domain.logic.AutoSwapExpiry
 import uk.commute.railtracker.domain.logic.BoardFreshness
 import uk.commute.railtracker.domain.logic.RouteResolver

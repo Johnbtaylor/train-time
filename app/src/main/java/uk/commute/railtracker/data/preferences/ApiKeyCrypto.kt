@@ -3,16 +3,12 @@ package uk.commute.railtracker.data.preferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import uk.commute.railtracker.domain.security.KeyCipher
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-
-interface KeyCipher {
-    fun encrypt(plainText: String): Result<String>
-    fun decrypt(cipherText: String): Result<String>
-}
 
 /**
  * Encrypts and decrypts secrets using an Android Keystore AES-256-GCM key.

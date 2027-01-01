@@ -52,11 +52,6 @@ class StationRepository(
         return (exactCrs + prefixMatches + containsMatches).take(limit)
     }
 
-    suspend fun findByCrs(crs: String): Station? {
-        val upper = crs.trim().uppercase()
-        return getAllStations().firstOrNull { it.crs.equals(upper, ignoreCase = true) }
-    }
-
     companion object {
         private const val ASSET_FILE_NAME = "uk_stations.json"
     }

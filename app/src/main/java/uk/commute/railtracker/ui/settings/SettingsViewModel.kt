@@ -17,7 +17,7 @@ import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.preferences.ApiKeySaveResult
 import uk.commute.railtracker.data.preferences.PreferencesRepository
 import uk.commute.railtracker.data.preferences.StationUpdateResult
-import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.model.UserPreferences
 import uk.commute.railtracker.data.stations.StationRepository
 import uk.commute.railtracker.domain.logic.ScheduleEdits
 import uk.commute.railtracker.domain.model.DirectionMode

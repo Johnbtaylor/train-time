@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uk.commute.railtracker.data.preferences.KeyCipher
+import uk.commute.railtracker.domain.security.KeyCipher
 
 class ApiKeyCodecTest {
 

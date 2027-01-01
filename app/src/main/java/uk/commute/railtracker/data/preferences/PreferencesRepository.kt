@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import uk.commute.railtracker.BuildConfig
 import uk.commute.railtracker.domain.logic.ApiKeyCodec
 import uk.commute.railtracker.domain.logic.BoardReclassifier
 import uk.commute.railtracker.domain.logic.CachingApiKeyDecoder
@@ -36,6 +35,8 @@ import uk.commute.railtracker.domain.model.LiveBoardData
 import uk.commute.railtracker.domain.model.NotificationSchedule
 import uk.commute.railtracker.domain.model.ResolvedDirection
 import uk.commute.railtracker.domain.model.Station
+import uk.commute.railtracker.domain.model.UserPreferences
+import uk.commute.railtracker.domain.security.KeyCipher
 import java.io.IOException
 
 private const val TAG = "PreferencesRepository"
@@ -70,35 +71,6 @@ data class ScheduleUpdateResult(
     val updated: List<NotificationSchedule>,
     val saved: Boolean,
 )
-
-data class UserPreferences(
-    val homeStation: Station = Station.DEFAULT_HOME,
-    val workStation: Station = Station.DEFAULT_WORK,
-    val directionMode: DirectionMode = DirectionMode.AUTO_LOCATION,
-    val lastResolvedDirection: ResolvedDirection = ResolvedDirection.HOME_TO_WORK,
-    val autoSwapUntilEpochMillis: Long? = null,
-    val apiKeyOverride: String = "",
-    val storedKeyUnreadable: Boolean = false,
-    val defaultDelayThresholdMinutes: Int = DelayThreshold.DEFAULT_MINUTES,
-    val periodicWidgetRefreshEnabled: Boolean = true,
-    val schedules: List<NotificationSchedule> = NotificationSchedule.defaultSchedules(),
-    val cachedBoard: LiveBoardData? = null,
-    val lastError: String? = null,
-    val locationPermissionRequested: Boolean = false,
-    val notificationsPermissionRequested: Boolean = false,
-    val legacyAlarmCleanupDone: Boolean = false,
-) {
-    val effectiveApiKey: String
-        get() = apiKeyOverride.trim().ifEmpty { BuildConfig.RDM_API_KEY.trim() }
-
-    val hasBuildConfigKey: Boolean
-        get() = BuildConfig.RDM_API_KEY.isNotBlank()
-
-    fun isAutoSwapActive(nowEpochMillis: Long): Boolean {
-        val until = autoSwapUntilEpochMillis ?: return false
-        return nowEpochMillis < until
-    }
-}
 
 class PreferencesRepository(
     private val context: Context,

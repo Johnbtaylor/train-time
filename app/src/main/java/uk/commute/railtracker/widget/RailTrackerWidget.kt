@@ -39,7 +39,7 @@ import androidx.glance.text.TextStyle
 import uk.commute.railtracker.MainActivity
 import uk.commute.railtracker.R
 import uk.commute.railtracker.RailTrackerApplication
-import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.model.UserPreferences
 import uk.commute.railtracker.domain.logic.BoardFreshness
 import uk.commute.railtracker.domain.logic.RouteResolver
 import uk.commute.railtracker.domain.model.TrainService

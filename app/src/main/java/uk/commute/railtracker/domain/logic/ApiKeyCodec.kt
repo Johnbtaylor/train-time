@@ -1,6 +1,6 @@
 package uk.commute.railtracker.domain.logic
 
-import uk.commute.railtracker.data.preferences.KeyCipher
+import uk.commute.railtracker.domain.security.KeyCipher
 
 sealed class DecodedApiKey {
     data object Empty : DecodedApiKey()

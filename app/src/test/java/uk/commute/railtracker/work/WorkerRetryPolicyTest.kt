@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.preferences.PreferencesRepository
-import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.model.UserPreferences
 
 class WorkerRetryPolicyTest {
 

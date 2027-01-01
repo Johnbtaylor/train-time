@@ -87,6 +87,5 @@ class ScheduleAndNotificationTest {
         val payload = NotificationFormatter.buildDisruptionPayload(board, delayThresholdMinutes = 3)
         assertNotNull(payload)
         assertEquals("07:42 to Euston CANCELLED; 08:02 delayed (08:11)", payload!!.summary)
-        assertEquals(2, payload.disruptedCount)
     }
 }

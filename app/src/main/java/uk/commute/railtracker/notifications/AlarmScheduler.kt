@@ -14,8 +14,6 @@ class AlarmScheduler(
     private val alarmManager: AlarmManager =
         context.getSystemService(AlarmManager::class.java)
 
-    fun canScheduleExactAlarms(): Boolean = alarmManager.canScheduleExactAlarms()
-
     fun rescheduleAll(
         schedules: List<NotificationSchedule>,
         previousScheduleIds: Set<String> = emptySet(),

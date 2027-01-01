@@ -2,7 +2,7 @@ package uk.commute.railtracker.domain.logic
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import uk.commute.railtracker.data.preferences.KeyCipher
+import uk.commute.railtracker.domain.security.KeyCipher
 
 class CachingApiKeyDecoderTest {
 

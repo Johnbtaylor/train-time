@@ -1,6 +1,6 @@
 package uk.commute.railtracker.domain.logic
 
-import uk.commute.railtracker.data.preferences.KeyCipher
+import uk.commute.railtracker.domain.security.KeyCipher
 
 /**
  * Caches the decoded API key by its raw stored ciphertext string so unrelated DataStore writes

@@ -4,7 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uk.commute.railtracker.data.preferences.PreferencesRepository
-import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.model.UserPreferences
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.ResolvedDirection
 import uk.commute.railtracker.domain.model.Station

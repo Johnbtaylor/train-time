@@ -8,7 +8,6 @@ import uk.commute.railtracker.domain.model.TrainStatus
 data class DisruptionNotificationPayload(
     val title: String,
     val summary: String,
-    val disruptedCount: Int,
 )
 
 object NotificationFormatter {
@@ -61,7 +60,6 @@ object NotificationFormatter {
         return DisruptionNotificationPayload(
             title = title,
             summary = summary,
-            disruptedCount = disrupted.size,
         )
     }
 

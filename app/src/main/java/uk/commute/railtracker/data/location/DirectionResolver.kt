@@ -14,12 +14,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import uk.commute.railtracker.data.preferences.PreferencesRepository
-import uk.commute.railtracker.data.preferences.UserPreferences
 import uk.commute.railtracker.domain.logic.HaversineCalculator
 import uk.commute.railtracker.domain.logic.RouteResolver
 import uk.commute.railtracker.domain.model.ActiveRoute
 import uk.commute.railtracker.domain.model.DirectionMode
-import uk.commute.railtracker.work.WorkScheduler
+import uk.commute.railtracker.domain.model.UserPreferences
+
+data class ResolvedRouteResult(
+    val route: ActiveRoute,
+    val baseDirectionChanged: Boolean = false,
+)
 
 class DirectionResolver(
     private val context: Context,
@@ -44,35 +48,40 @@ class DirectionResolver(
      *    falling back to lastLocation.
      * 2. Computes Haversine distance to Home vs Work; closer station becomes Origin.
      * 3. Caches the resolved direction in DataStore so widget/UI never blanks out if location is unavailable.
-     * 4. Clears any temporary auto-swap overlay (and cancels its expiry worker) if the fresh location fix
-     *    flips the base direction, otherwise delegates route mapping and expiry evaluation to [RouteResolver.routeFor].
+     * 4. Clears any temporary auto-swap overlay in DataStore if the fresh location fix flips the base
+     *    direction and signals [ResolvedRouteResult.baseDirectionChanged] so the caller can cancel any
+     *    pending expiry worker, otherwise delegates route mapping and expiry evaluation to [RouteResolver.routeFor].
      */
     suspend fun resolveRoute(
         prefs: UserPreferences,
         modeOverride: DirectionMode? = null,
         respectAutoSwap: Boolean = true,
-    ): ActiveRoute {
+    ): ResolvedRouteResult {
         val effectiveMode = modeOverride ?: prefs.directionMode
         val now = clockMillis()
 
         if (effectiveMode != DirectionMode.AUTO_LOCATION) {
-            return RouteResolver.routeFor(
-                prefs = prefs,
-                modeOverride = modeOverride,
-                locationDirection = null,
-                respectAutoSwap = respectAutoSwap,
-                nowEpochMillis = now,
+            return ResolvedRouteResult(
+                route = RouteResolver.routeFor(
+                    prefs = prefs,
+                    modeOverride = modeOverride,
+                    locationDirection = null,
+                    respectAutoSwap = respectAutoSwap,
+                    nowEpochMillis = now,
+                ),
             )
         }
 
         val location = fetchCurrentOrLastLocation()
         if (location == null) {
-            return RouteResolver.routeFor(
-                prefs = prefs,
-                modeOverride = modeOverride,
-                locationDirection = null,
-                respectAutoSwap = respectAutoSwap,
-                nowEpochMillis = now,
+            return ResolvedRouteResult(
+                route = RouteResolver.routeFor(
+                    prefs = prefs,
+                    modeOverride = modeOverride,
+                    locationDirection = null,
+                    respectAutoSwap = respectAutoSwap,
+                    nowEpochMillis = now,
+                ),
             )
         }
 
@@ -87,9 +96,6 @@ class DirectionResolver(
             direction = locationDirection,
             clearAutoSwap = baseDirectionChanged,
         )
-        if (baseDirectionChanged) {
-            WorkScheduler.cancelAutoSwapExpiryRefresh(context)
-        }
 
         val effectivePrefs = if (baseDirectionChanged) {
             prefs.copy(
@@ -100,12 +106,15 @@ class DirectionResolver(
             prefs.copy(lastResolvedDirection = locationDirection)
         }
 
-        return RouteResolver.routeFor(
-            prefs = effectivePrefs,
-            modeOverride = modeOverride,
-            locationDirection = locationDirection,
-            respectAutoSwap = respectAutoSwap,
-            nowEpochMillis = now,
+        return ResolvedRouteResult(
+            route = RouteResolver.routeFor(
+                prefs = effectivePrefs,
+                modeOverride = modeOverride,
+                locationDirection = locationDirection,
+                respectAutoSwap = respectAutoSwap,
+                nowEpochMillis = now,
+            ),
+            baseDirectionChanged = baseDirectionChanged,
         )
     }
 

@@ -18,6 +18,7 @@ import uk.commute.railtracker.domain.model.LiveBoardData
 import uk.commute.railtracker.domain.model.ResolvedDirection
 import uk.commute.railtracker.domain.model.Station
 import uk.commute.railtracker.widget.RailTrackerWidget
+import uk.commute.railtracker.work.WorkScheduler
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface RefreshOutcome {
@@ -45,6 +46,8 @@ class CommuteRepository(
     /**
      * Resolves route, fetches departures, and conditionally updates the shared cached board
      * and Glance widget:
+     * - **Auto-swap expiry cleanup (N8):** Cancels any pending auto-swap expiry worker when a fresh
+     *   location fix flips the base direction.
      * - **Deduplication (N9/R5):** When [dedupeWindowMs] > 0 and [modeOverride] is null, skips
      *   duplicate same-route fetches started within that window, returning [RefreshOutcome.SkippedAsDuplicate].
      * - **Commit gate (H2/H5/N4/N6):** Network I/O runs unlocked; before persisting, [commitMutex]
@@ -63,11 +66,14 @@ class CommuteRepository(
         dedupeWindowMs: Long = 0L,
     ): RefreshOutcome {
         val prefs = preferencesRepository.currentPreferences()
-        val route = directionResolver.resolveRoute(
+        val (route, baseDirectionChanged) = directionResolver.resolveRoute(
             prefs = prefs,
             modeOverride = modeOverride,
             respectAutoSwap = respectAutoSwap,
         )
+        if (baseDirectionChanged) {
+            WorkScheduler.cancelAutoSwapExpiryRefresh(context)
+        }
 
         if (modeOverride == null) {
             val now = clockMillis()

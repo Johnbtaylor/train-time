@@ -78,7 +78,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import uk.commute.railtracker.BuildConfig
 import uk.commute.railtracker.R
-import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.model.UserPreferences
 import uk.commute.railtracker.domain.logic.DelayThreshold
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.NotificationSchedule
