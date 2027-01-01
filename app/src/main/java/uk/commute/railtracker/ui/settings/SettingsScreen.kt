@@ -1,6 +1,9 @@
 package uk.commute.railtracker.ui.settings
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -43,6 +46,10 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -50,8 +57,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,12 +71,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.launch
 import uk.commute.railtracker.BuildConfig
 import uk.commute.railtracker.R
 import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.logic.DelayThreshold
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.NotificationSchedule
 import uk.commute.railtracker.domain.model.Station
@@ -82,6 +95,8 @@ fun SettingsScreen(
     stationSearchResults: List<Station>,
     connectionTestState: ConnectionTestState,
     apiKeySaveError: String?,
+    settingsErrorMessage: String?,
+    onClearSettingsError: () -> Unit,
     onNavigateBack: () -> Unit,
     onSearchStations: (String) -> Unit,
     onSelectHomeStation: (Station) -> Unit,
@@ -97,8 +112,11 @@ fun SettingsScreen(
     onRescheduleAlarms: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val statusColors = LocalRailStatusColors.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     var stationPickerTarget by remember { mutableStateOf<StationPickTarget?>(null) }
     var editingSchedule by remember { mutableStateOf<NotificationSchedule?>(null) }
@@ -107,7 +125,25 @@ fun SettingsScreen(
     var apiKeyDraft by remember(prefs.apiKeyOverride) { mutableStateOf(prefs.apiKeyOverride) }
     var apiKeyVisible by remember { mutableStateOf(false) }
 
+    // M7: Local slider state avoids writing to DataStore on every drag frame.
+    var delayThresholdSlider by remember(prefs.defaultDelayThresholdMinutes) {
+        mutableFloatStateOf(DelayThreshold.clamp(prefs.defaultDelayThresholdMinutes).toFloat())
+    }
+
     var permissions by remember { mutableStateOf(PermissionHelper.checkAll(context)) }
+    // M9: Track permanent denials so tapping Grant/Enable falls back to system Settings.
+    var locationPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
+    var notificationsPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(settingsErrorMessage) {
+        if (!settingsErrorMessage.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(
+                message = settingsErrorMessage,
+                duration = SnackbarDuration.Short,
+            )
+            onClearSettingsError()
+        }
+    }
 
     // Re-check permissions whenever user returns from system settings
     DisposableEffect(lifecycleOwner) {
@@ -116,6 +152,8 @@ fun SettingsScreen(
                 val updated = PermissionHelper.checkAll(context)
                 val exactChanged = !permissions.exactAlarmsGranted && updated.exactAlarmsGranted
                 permissions = updated
+                if (updated.locationGranted) locationPermanentlyDenied = false
+                if (updated.notificationsGranted) notificationsPermanentlyDenied = false
                 if (exactChanged) {
                     onRescheduleAlarms()
                 }
@@ -127,14 +165,34 @@ fun SettingsScreen(
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) {
+    ) { granted ->
         permissions = PermissionHelper.checkAll(context)
+        if (granted) {
+            locationPermanentlyDenied = false
+        } else if (activity != null &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(
+                activity,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            )
+        ) {
+            locationPermanentlyDenied = true
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) {
+    ) { granted ->
         permissions = PermissionHelper.checkAll(context)
+        if (granted) {
+            notificationsPermanentlyDenied = false
+        } else if (activity != null &&
+            !ActivityCompat.shouldShowRequestPermissionRationale(
+                activity,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        ) {
+            notificationsPermanentlyDenied = true
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -155,6 +213,7 @@ fun SettingsScreen(
                 },
             )
         },
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -210,6 +269,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Column {
+                        val displayThreshold = DelayThreshold.clamp(delayThresholdSlider.roundToInt())
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -220,17 +280,20 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.labelLarge,
                             )
                             Text(
-                                text = "≥ ${prefs.defaultDelayThresholdMinutes} min",
+                                text = "≥ $displayThreshold min",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
                         Slider(
-                            value = prefs.defaultDelayThresholdMinutes.toFloat(),
-                            onValueChange = { onSetDefaultDelayThreshold(it.roundToInt().coerceIn(1, 30)) },
-                            valueRange = 1f..30f,
-                            steps = 28,
+                            value = delayThresholdSlider,
+                            onValueChange = { delayThresholdSlider = it },
+                            onValueChangeFinished = {
+                                onSetDefaultDelayThreshold(DelayThreshold.clamp(delayThresholdSlider.roundToInt()))
+                            },
+                            valueRange = DelayThreshold.MIN_MINUTES.toFloat()..DelayThreshold.MAX_MINUTES.toFloat(),
+                            steps = DelayThreshold.SLIDER_STEPS,
                         )
                     }
                 }
@@ -293,11 +356,9 @@ fun SettingsScreen(
                         ) {
                             Text("Save Key")
                         }
+                        // L8c: Test the draft key without overwriting the saved key.
                         FilledTonalButton(
-                            onClick = {
-                                onSaveApiKey(apiKeyDraft)
-                                onTestConnection(apiKeyDraft)
-                            },
+                            onClick = { onTestConnection(apiKeyDraft) },
                             enabled = connectionTestState !is ConnectionTestState.Testing,
                             modifier = Modifier.weight(1f),
                         ) {
@@ -398,7 +459,21 @@ fun SettingsScreen(
                                 workCrs = prefs.workStation.crs,
                                 onEdit = { editingSchedule = schedule },
                                 onToggle = { enabled -> onToggleSchedule(schedule.id, enabled) },
-                                onDelete = { onDeleteSchedule(schedule.id) },
+                                onDelete = {
+                                    // L8b: Delete with Undo snackbar to prevent accidental loss.
+                                    onDeleteSchedule(schedule.id)
+                                    scope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        val result = snackbarHostState.showSnackbar(
+                                            message = "Deleted ${schedule.formattedTime()} schedule",
+                                            actionLabel = "Undo",
+                                            duration = SnackbarDuration.Short,
+                                        )
+                                        if (result == SnackbarResult.ActionPerformed) {
+                                            onUpsertSchedule(schedule)
+                                        }
+                                    }
+                                },
                             )
                         }
                     }
@@ -421,9 +496,13 @@ fun SettingsScreen(
                         title = "Location (Approximate)",
                         subtitle = "Approximate location is used to detect whether you are closer to Home or Work.",
                         granted = permissions.locationGranted,
-                        actionLabel = "Grant",
+                        actionLabel = if (locationPermanentlyDenied) "Settings" else "Grant",
                         onFix = {
-                            locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                            if (locationPermanentlyDenied) {
+                                PermissionHelper.openAppDetailsSettings(context)
+                            } else {
+                                locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                            }
                         },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -439,9 +518,9 @@ fun SettingsScreen(
                         title = "Notifications",
                         subtitle = "Required to post delay and cancellation alerts.",
                         granted = permissions.notificationsGranted,
-                        actionLabel = "Enable",
+                        actionLabel = if (notificationsPermanentlyDenied) "Settings" else "Enable",
                         onFix = {
-                            if (permissions.notificationsGranted) {
+                            if (notificationsPermanentlyDenied) {
                                 PermissionHelper.openNotificationSettings(context)
                             } else {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -523,6 +602,12 @@ fun SettingsScreen(
             },
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable

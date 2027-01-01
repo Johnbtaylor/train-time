@@ -10,9 +10,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import uk.commute.railtracker.data.CommuteRepository
 import uk.commute.railtracker.data.api.ApiResult
+import uk.commute.railtracker.data.preferences.ApiKeySaveResult
 import uk.commute.railtracker.data.preferences.PreferencesRepository
+import uk.commute.railtracker.data.preferences.StationUpdateResult
 import uk.commute.railtracker.data.preferences.UserPreferences
 import uk.commute.railtracker.data.stations.StationRepository
 import uk.commute.railtracker.domain.logic.ScheduleEdits
@@ -37,6 +41,8 @@ class SettingsViewModel(
     private val alarmScheduler: AlarmScheduler,
 ) : ViewModel() {
 
+    private val scheduleMutex = Mutex()
+
     val preferences: StateFlow<UserPreferences> = preferencesRepository.preferencesFlow
         .stateIn(
             scope = viewModelScope,
@@ -53,8 +59,15 @@ class SettingsViewModel(
     private val _apiKeySaveError = MutableStateFlow<String?>(null)
     val apiKeySaveError: StateFlow<String?> = _apiKeySaveError.asStateFlow()
 
+    private val _settingsErrorMessage = MutableStateFlow<String?>(null)
+    val settingsErrorMessage: StateFlow<String?> = _settingsErrorMessage.asStateFlow()
+
     init {
         searchStations("")
+    }
+
+    fun clearSettingsError() {
+        _settingsErrorMessage.value = null
     }
 
     fun searchStations(query: String) {
@@ -65,59 +78,85 @@ class SettingsViewModel(
 
     fun setHomeStation(station: Station) {
         viewModelScope.launch {
-            if (preferencesRepository.setHomeStation(station)) {
-                WorkScheduler.cancelAutoSwapExpiryRefresh(appContext)
-                WorkScheduler.enqueueImmediateRefresh(appContext)
+            when (preferencesRepository.setHomeStation(station)) {
+                StationUpdateResult.UPDATED -> {
+                    WorkScheduler.cancelAutoSwapExpiryRefresh(appContext)
+                    WorkScheduler.enqueueImmediateRefresh(appContext)
+                }
+                StationUpdateResult.IO_ERROR -> {
+                    _settingsErrorMessage.value = SAVE_IO_ERROR_MSG
+                }
+                StationUpdateResult.REJECTED_SAME_STATION -> Unit
             }
         }
     }
 
     fun setWorkStation(station: Station) {
         viewModelScope.launch {
-            if (preferencesRepository.setWorkStation(station)) {
-                WorkScheduler.cancelAutoSwapExpiryRefresh(appContext)
-                WorkScheduler.enqueueImmediateRefresh(appContext)
+            when (preferencesRepository.setWorkStation(station)) {
+                StationUpdateResult.UPDATED -> {
+                    WorkScheduler.cancelAutoSwapExpiryRefresh(appContext)
+                    WorkScheduler.enqueueImmediateRefresh(appContext)
+                }
+                StationUpdateResult.IO_ERROR -> {
+                    _settingsErrorMessage.value = SAVE_IO_ERROR_MSG
+                }
+                StationUpdateResult.REJECTED_SAME_STATION -> Unit
             }
         }
     }
 
     fun setDirectionMode(mode: DirectionMode) {
         viewModelScope.launch {
-            preferencesRepository.setDirectionMode(mode)
-            WorkScheduler.cancelAutoSwapExpiryRefresh(appContext)
-            WorkScheduler.enqueueImmediateRefresh(appContext)
+            if (preferencesRepository.setDirectionMode(mode)) {
+                WorkScheduler.cancelAutoSwapExpiryRefresh(appContext)
+                WorkScheduler.enqueueImmediateRefresh(appContext)
+            } else {
+                _settingsErrorMessage.value = SAVE_IO_ERROR_MSG
+            }
         }
     }
 
     fun setDefaultDelayThreshold(minutes: Int) {
         viewModelScope.launch {
-            preferencesRepository.setDefaultDelayThreshold(minutes)
+            if (preferencesRepository.setDefaultDelayThreshold(minutes)) {
+                // Reclassified locally inside DataStore; redraw widget immediately without an API call (M7).
+                commuteRepository.notifyWidgetUpdated()
+            } else {
+                _settingsErrorMessage.value = SAVE_IO_ERROR_MSG
+            }
         }
     }
 
     fun setPeriodicWidgetRefresh(enabled: Boolean) {
         viewModelScope.launch {
-            preferencesRepository.setPeriodicWidgetRefreshEnabled(enabled)
-            WorkScheduler.syncPeriodicWidgetRefresh(appContext, enabled)
+            if (preferencesRepository.setPeriodicWidgetRefreshEnabled(enabled)) {
+                WorkScheduler.syncPeriodicWidgetRefresh(appContext, enabled)
+            } else {
+                _settingsErrorMessage.value = SAVE_IO_ERROR_MSG
+            }
         }
     }
 
     fun saveApiKey(rawApiKey: String) {
         viewModelScope.launch {
-            val saved = preferencesRepository.setApiKeyOverride(rawApiKey)
-            _apiKeySaveError.value = if (saved) {
-                null
-            } else {
-                "Couldn't store the key securely on this device."
+            _apiKeySaveError.value = when (preferencesRepository.setApiKeyOverride(rawApiKey)) {
+                ApiKeySaveResult.SAVED -> null
+                ApiKeySaveResult.ENCRYPTION_FAILED -> "Couldn't store the key securely on this device."
+                ApiKeySaveResult.IO_ERROR -> SAVE_IO_ERROR_MSG
             }
             _connectionTestState.value = ConnectionTestState.Idle
         }
     }
 
+    /**
+     * Tests the draft key without overwriting the saved key (L8c).
+     */
     fun testConnection(apiKeyInput: String) {
         viewModelScope.launch {
             val prefs = preferencesRepository.currentPreferences()
-            val keyToTest = apiKeyInput.trim().ifEmpty { prefs.effectiveApiKey }
+            val trimmedDraft = apiKeyInput.trim()
+            val keyToTest = trimmedDraft.ifEmpty { prefs.effectiveApiKey }
             _connectionTestState.value = ConnectionTestState.Testing
 
             when (val result = commuteRepository.testConnection(
@@ -128,8 +167,13 @@ class SettingsViewModel(
                 is ApiResult.Success -> {
                     val board = result.data
                     val trainCount = board.trains.size
+                    val unsavedHint = if (trimmedDraft.isNotEmpty() && trimmedDraft != prefs.apiKeyOverride) {
+                        " Tap Save Key to store."
+                    } else {
+                        ""
+                    }
                     _connectionTestState.value = ConnectionTestState.Success(
-                        "Connected! ${board.originName} → ${board.destinationName} ($trainCount train${if (trainCount == 1) "" else "s"} found)",
+                        "Connected! ${board.originName} → ${board.destinationName} ($trainCount train${if (trainCount == 1) "" else "s"} found).$unsavedHint",
                     )
                 }
                 is ApiResult.Error -> {
@@ -141,48 +185,60 @@ class SettingsViewModel(
 
     fun upsertSchedule(schedule: NotificationSchedule) {
         viewModelScope.launch {
-            val result = preferencesRepository.updateSchedules { current ->
+            mutateSchedulesAndReschedule { current ->
                 ScheduleEdits.upsert(current, schedule)
             }
-            alarmScheduler.rescheduleAll(
-                schedules = result.updated,
-                previousScheduleIds = result.previous.map { it.id }.toSet(),
-            )
         }
     }
 
     fun toggleScheduleEnabled(scheduleId: String, enabled: Boolean) {
         viewModelScope.launch {
-            val result = preferencesRepository.updateSchedules { current ->
+            mutateSchedulesAndReschedule { current ->
                 ScheduleEdits.toggle(current, scheduleId, enabled)
             }
-            alarmScheduler.rescheduleAll(
-                schedules = result.updated,
-                previousScheduleIds = result.previous.map { it.id }.toSet(),
-            )
         }
     }
 
     fun deleteSchedule(scheduleId: String) {
         viewModelScope.launch {
-            val result = preferencesRepository.updateSchedules { current ->
+            mutateSchedulesAndReschedule { current ->
                 ScheduleEdits.delete(current, scheduleId)
             }
-            alarmScheduler.rescheduleAll(
-                schedules = result.updated,
-                previousScheduleIds = result.previous.map { it.id }.toSet(),
-            )
         }
     }
 
     fun rescheduleAllAlarms() {
         viewModelScope.launch {
-            val current = preferencesRepository.currentPreferences().schedules
-            alarmScheduler.rescheduleAll(current)
+            scheduleMutex.withLock {
+                val current = preferencesRepository.currentPreferences().schedules
+                alarmScheduler.rescheduleAll(current)
+            }
+        }
+    }
+
+    /**
+     * Serializes atomic schedule storage + AlarmManager rescheduling so rapid edits
+     * never reschedule alarms out of order (P4) and surfaces write failures (P3).
+     */
+    private suspend fun mutateSchedulesAndReschedule(
+        transform: (List<NotificationSchedule>) -> List<NotificationSchedule>,
+    ) {
+        scheduleMutex.withLock {
+            val result = preferencesRepository.updateSchedules(transform)
+            if (result.saved) {
+                alarmScheduler.rescheduleAll(
+                    schedules = result.updated,
+                    previousScheduleIds = result.previous.map { it.id }.toSet(),
+                )
+            } else {
+                _settingsErrorMessage.value = SAVE_IO_ERROR_MSG
+            }
         }
     }
 
     companion object {
+        private const val SAVE_IO_ERROR_MSG = "Couldn't save. Try again."
+
         fun factory(
             appContext: Context,
             preferencesRepository: PreferencesRepository,

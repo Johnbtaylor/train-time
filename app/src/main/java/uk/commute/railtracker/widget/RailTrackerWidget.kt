@@ -112,6 +112,10 @@ private fun WidgetContent(
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         // Header: Route + Swap + Refresh
+        val widgetSize = androidx.glance.LocalSize.current
+        val buttonHeight = if (widgetSize.height >= 160.dp) 48.dp else 36.dp
+        val buttonWidth = 48.dp
+
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -123,43 +127,54 @@ private fun WidgetContent(
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                 ),
+                modifier = GlanceModifier.defaultWeight(),
                 maxLines = 1,
             )
 
-            Spacer(modifier = GlanceModifier.defaultWeight())
-
             Box(
                 modifier = GlanceModifier
-                    .size(30.dp)
-                    .cornerRadius(15.dp)
-                    .background(GlanceTheme.colors.secondaryContainer)
+                    .width(buttonWidth)
+                    .height(buttonHeight)
                     .clickable(actionRunCallback<SwapDirectionWidgetAction>()),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(
-                    provider = ImageProvider(R.drawable.ic_swap_horiz),
-                    contentDescription = "Swap direction",
-                    modifier = GlanceModifier.size(18.dp),
-                    colorFilter = ColorFilter.tint(GlanceTheme.colors.onSecondaryContainer),
-                )
+                Box(
+                    modifier = GlanceModifier
+                        .size(32.dp)
+                        .cornerRadius(16.dp)
+                        .background(GlanceTheme.colors.secondaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        provider = ImageProvider(R.drawable.ic_swap_horiz),
+                        contentDescription = "Swap direction",
+                        modifier = GlanceModifier.size(18.dp),
+                        colorFilter = ColorFilter.tint(GlanceTheme.colors.onSecondaryContainer),
+                    )
+                }
             }
-
-            Spacer(modifier = GlanceModifier.width(6.dp))
 
             Box(
                 modifier = GlanceModifier
-                    .size(30.dp)
-                    .cornerRadius(15.dp)
-                    .background(GlanceTheme.colors.primaryContainer)
+                    .width(buttonWidth)
+                    .height(buttonHeight)
                     .clickable(actionRunCallback<RefreshWidgetAction>()),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(
-                    provider = ImageProvider(R.drawable.ic_refresh),
-                    contentDescription = "Refresh departures",
-                    modifier = GlanceModifier.size(18.dp),
-                    colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer),
-                )
+                Box(
+                    modifier = GlanceModifier
+                        .size(32.dp)
+                        .cornerRadius(16.dp)
+                        .background(GlanceTheme.colors.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        provider = ImageProvider(R.drawable.ic_refresh),
+                        contentDescription = "Refresh departures",
+                        modifier = GlanceModifier.size(18.dp),
+                        colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer),
+                    )
+                }
             }
         }
 

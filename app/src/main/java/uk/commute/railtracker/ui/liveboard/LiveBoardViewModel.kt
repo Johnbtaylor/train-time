@@ -66,6 +66,9 @@ class LiveBoardViewModel(
     private var refreshJob: Job? = null
     private val refreshToken = AtomicLong(0L)
 
+    @Volatile
+    private var isScreenStarted: Boolean = false
+
     val uiState: StateFlow<LiveBoardUiState> = combine(
         preferencesRepository.preferencesFlow,
         transientState,
@@ -79,7 +82,8 @@ class LiveBoardViewModel(
     )
 
     init {
-        // N2: Recompute route and refresh automatically when an active auto-swap expires while app is open.
+        // N2 + Q3: Recompute route when auto-swap expires, and only trigger an in-app refresh
+        // if the Live Board is actively foregrounded (otherwise WorkScheduler's worker handles it).
         viewModelScope.launch {
             preferencesRepository.preferencesFlow
                 .map { it.autoSwapUntilEpochMillis }
@@ -90,7 +94,9 @@ class LiveBoardViewModel(
                     if (delayMs > 0L) {
                         delay(delayMs)
                         expiryTick.update { it + 1L }
-                        refresh()
+                        if (isScreenStarted) {
+                            launchExclusiveRefresh(dedupeWindowMs = START_DEDUPE_WINDOW_MS)
+                        }
                     }
                 }
         }
@@ -99,22 +105,28 @@ class LiveBoardViewModel(
     /**
      * Triggered when the Live Board screen starts (initial launch, returning from recents,
      * or popping back from Settings). Refreshes if the cached board is missing, does not
-     * match the active route, or is older than [BoardFreshness.AUTO_REFRESH_AGE_MS] (2 min).
+     * match the active route, or is older than [BoardFreshness.AUTO_REFRESH_AGE_MS] (2 min),
+     * deduplicated against refreshes started within the last 5 s (N9).
      */
     fun onScreenStarted() {
+        isScreenStarted = true
         if (refreshJob?.isActive == true) return
         viewModelScope.launch {
             val prefs = preferencesRepository.currentPreferences()
             val now = clockMillis()
             val activeRoute = RouteResolver.routeFor(prefs = prefs, nowEpochMillis = now)
             if (BoardFreshness.needsRefreshOnStart(prefs.cachedBoard, activeRoute, now)) {
-                refresh()
+                launchExclusiveRefresh(dedupeWindowMs = START_DEDUPE_WINDOW_MS)
             }
         }
     }
 
+    fun onScreenStopped() {
+        isScreenStarted = false
+    }
+
     fun refresh() {
-        launchExclusiveRefresh()
+        launchExclusiveRefresh(dedupeWindowMs = 0L)
     }
 
     /**
@@ -132,7 +144,7 @@ class LiveBoardViewModel(
                 }
             }
             WorkScheduler.syncAutoSwapExpiryRefresh(appContext, newAutoSwapUntil, clockMillis())
-            launchExclusiveRefresh()
+            launchExclusiveRefresh(dedupeWindowMs = 0L)
         }
     }
 
@@ -140,7 +152,7 @@ class LiveBoardViewModel(
         transientState.update { it.copy(disruptionsExpanded = !it.disruptionsExpanded) }
     }
 
-    private fun launchExclusiveRefresh() {
+    private fun launchExclusiveRefresh(dedupeWindowMs: Long = 0L) {
         refreshJob?.cancel()
         val token = refreshToken.incrementAndGet()
 
@@ -152,8 +164,14 @@ class LiveBoardViewModel(
                 val outcome = commuteRepository.refreshLiveBoard(
                     respectAutoSwap = true,
                     updateWidget = true,
+                    dedupeWindowMs = dedupeWindowMs,
                 )
                 if (refreshToken.get() != token) return@launch
+
+                if (outcome.skippedAsRecentDuplicate) {
+                    transientState.update { it.copy(isRefreshing = false) }
+                    return@launch
+                }
 
                 when (val result = outcome.result) {
                     is ApiResult.Success -> {
@@ -217,6 +235,8 @@ class LiveBoardViewModel(
     }
 
     companion object {
+        private const val START_DEDUPE_WINDOW_MS = 5_000L
+
         fun factory(
             appContext: Context,
             preferencesRepository: PreferencesRepository,

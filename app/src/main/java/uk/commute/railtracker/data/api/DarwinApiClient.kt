@@ -1,5 +1,6 @@
 package uk.commute.railtracker.data.api
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -13,6 +14,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import uk.commute.railtracker.domain.logic.DarwinErrorMapper
 import uk.commute.railtracker.domain.logic.HtmlSanitizer
 import uk.commute.railtracker.domain.logic.TrainStatusClassifier
 import uk.commute.railtracker.domain.model.DirectionSource
@@ -37,6 +39,9 @@ class DarwinApiClient(
     private val json: Json = defaultJson(),
     private val baseUrl: HttpUrl = BASE_URL.toHttpUrl(),
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val logWarning: (String, Throwable) -> Unit = { msg, err ->
+        runCatching { Log.w(TAG, msg, err) }
+    },
 ) {
     suspend fun fetchDepartures(
         originCrs: String,
@@ -51,7 +56,7 @@ class DarwinApiClient(
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
             return ApiResult.Error(
-                message = "Rail Data Marketplace API key is not configured. Add it in Settings or local.properties.",
+                message = "Rail Data Marketplace API key is not configured. Add it in Settings.",
                 isMissingApiKey = true,
             )
         }
@@ -104,13 +109,11 @@ class DarwinApiClient(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
-                ApiResult.Error(
-                    message = "Network error: ${e.message ?: "Unable to reach Rail Data Marketplace"}",
-                )
+                logWarning("Darwin API network error for $originCrs -> $destinationCrs", e)
+                ApiResult.Error(message = DarwinErrorMapper.userMessageFor(e))
             } catch (e: Exception) {
-                ApiResult.Error(
-                    message = "Failed to parse live rail data: ${e.message ?: e::class.simpleName}",
-                )
+                logWarning("Darwin API parse error for $originCrs -> $destinationCrs", e)
+                ApiResult.Error(message = DarwinErrorMapper.userMessageFor(e))
             }
         }
     }
@@ -254,6 +257,7 @@ class DarwinApiClient(
     }
 
     companion object {
+        private const val TAG = "DarwinApiClient"
         const val BASE_URL =
             "https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS/api/20220120/GetDepBoardWithDetails/"
         const val NUM_ROWS = 6

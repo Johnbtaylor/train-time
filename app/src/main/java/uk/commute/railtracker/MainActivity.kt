@@ -44,7 +44,9 @@ class MainActivity : ComponentActivity() {
 
                         LifecycleStartEffect(vm) {
                             vm.onScreenStarted()
-                            onStopOrDispose {}
+                            onStopOrDispose {
+                                vm.onScreenStopped()
+                            }
                         }
 
                         LiveBoardScreen(
@@ -70,12 +72,15 @@ class MainActivity : ComponentActivity() {
                         val stationResults by vm.stationSearchResults.collectAsStateWithLifecycle()
                         val connectionTestState by vm.connectionTestState.collectAsStateWithLifecycle()
                         val apiKeySaveError by vm.apiKeySaveError.collectAsStateWithLifecycle()
+                        val settingsErrorMessage by vm.settingsErrorMessage.collectAsStateWithLifecycle()
 
                         SettingsScreen(
                             prefs = prefs,
                             stationSearchResults = stationResults,
                             connectionTestState = connectionTestState,
                             apiKeySaveError = apiKeySaveError,
+                            settingsErrorMessage = settingsErrorMessage,
+                            onClearSettingsError = vm::clearSettingsError,
                             onNavigateBack = { navController.popBackStack() },
                             onSearchStations = vm::searchStations,
                             onSelectHomeStation = vm::setHomeStation,

@@ -9,6 +9,8 @@ import uk.commute.railtracker.data.api.DarwinApiClient
 import uk.commute.railtracker.data.location.DirectionResolver
 import uk.commute.railtracker.data.preferences.PreferencesRepository
 import uk.commute.railtracker.domain.logic.CommitGate
+import uk.commute.railtracker.domain.logic.RouteResolver
+import uk.commute.railtracker.domain.model.ActiveRoute
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.DirectionSource
 import uk.commute.railtracker.domain.model.LiveBoardData
@@ -20,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
 data class RefreshOutcome(
     val result: ApiResult<LiveBoardData>,
     val committed: Boolean,
+    val skippedAsRecentDuplicate: Boolean = false,
 )
 
 class CommuteRepository(
@@ -30,8 +33,11 @@ class CommuteRepository(
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) {
     private val commitMutex = Mutex()
+    private val dedupeMutex = Mutex()
     private val requestCounter = AtomicLong(0L)
     private var lastCommittedSuccessSequence = 0L
+    private var lastRefreshStartedRoute: ActiveRoute? = null
+    private var lastRefreshStartedAtMs: Long = 0L
 
     /**
      * Resolves route, fetches departures, and conditionally updates the shared cached board
@@ -42,20 +48,60 @@ class CommuteRepository(
      * - Before persisting, [commitMutex] serializes a fresh prefs read and delegates to
      *   [CommitGate.shouldCommit], comparing against [lastCommittedSuccessSequence] so an older
      *   success can clear a newer error while an older error cannot overwrite a newer success.
+     * - When [dedupeWindowMs] > 0 (used by automatic onStart refreshes, N9), skips firing a
+     *   duplicate API call if a refresh for the exact same route started within that window.
      */
     suspend fun refreshLiveBoard(
         modeOverride: DirectionMode? = null,
         delayThresholdOverride: Int? = null,
         respectAutoSwap: Boolean = true,
         updateWidget: Boolean = true,
+        dedupeWindowMs: Long = 0L,
     ): RefreshOutcome {
-        val requestSequence = requestCounter.incrementAndGet()
         val prefs = preferencesRepository.currentPreferences()
         val route = directionResolver.resolveRoute(
             prefs = prefs,
             modeOverride = modeOverride,
             respectAutoSwap = respectAutoSwap,
         )
+
+        if (modeOverride == null) {
+            val now = clockMillis()
+            val shouldSkip = dedupeMutex.withLock {
+                val previousRoute = lastRefreshStartedRoute
+                val elapsed = now - lastRefreshStartedAtMs
+                if (dedupeWindowMs > 0L &&
+                    previousRoute != null &&
+                    RouteResolver.routesMatch(previousRoute, route) &&
+                    elapsed in 0L until dedupeWindowMs
+                ) {
+                    true
+                } else {
+                    lastRefreshStartedRoute = route
+                    lastRefreshStartedAtMs = now
+                    false
+                }
+            }
+            if (shouldSkip) {
+                val placeholder = prefs.cachedBoard ?: LiveBoardData(
+                    originCrs = route.origin.crs,
+                    originName = route.origin.name,
+                    destinationCrs = route.destination.crs,
+                    destinationName = route.destination.name,
+                    generatedAt = "",
+                    updatedEpochMillis = 0L,
+                    directionSource = route.source,
+                    resolvedDirection = route.resolvedDirection,
+                )
+                return RefreshOutcome(
+                    result = ApiResult.Success(placeholder),
+                    committed = false,
+                    skippedAsRecentDuplicate = true,
+                )
+            }
+        }
+
+        val requestSequence = requestCounter.incrementAndGet()
 
         val result = apiClient.fetchDepartures(
             originCrs = route.origin.crs,
@@ -95,10 +141,14 @@ class CommuteRepository(
         }
 
         if (committed && updateWidget) {
-            runCatching { RailTrackerWidget().updateAll(context) }
+            notifyWidgetUpdated()
         }
 
         return RefreshOutcome(result = result, committed = committed)
+    }
+
+    suspend fun notifyWidgetUpdated() {
+        runCatching { RailTrackerWidget().updateAll(context) }
     }
 
     suspend fun testConnection(

@@ -30,7 +30,7 @@ class ScheduledCheckWorker(
                 Log.i(TAG, "Scheduled check $scheduleId missed window; posting quiet notice")
                 app.container.disruptionNotifier.showCheckFailedNotification(
                     scheduleTimeLabel = schedule.formattedTime(),
-                    reasonMessage = "No connection when this check was due. Tap to check manually.",
+                    reasonMessage = "Couldn't run on time (no connection or phone was asleep). Tap to check now.",
                     scheduleId = schedule.id,
                 )
                 return Result.success()

@@ -163,9 +163,12 @@ fun ScheduleEditorDialog(
                     }
                     Slider(
                         value = thresholdMinutes.toFloat(),
-                        onValueChange = { thresholdMinutes = it.roundToInt().coerceIn(1, 30) },
-                        valueRange = 1f..30f,
-                        steps = 28,
+                        onValueChange = {
+                            thresholdMinutes = uk.commute.railtracker.domain.logic.DelayThreshold.clamp(it.roundToInt())
+                        },
+                        valueRange = uk.commute.railtracker.domain.logic.DelayThreshold.MIN_MINUTES.toFloat()..
+                            uk.commute.railtracker.domain.logic.DelayThreshold.MAX_MINUTES.toFloat(),
+                        steps = uk.commute.railtracker.domain.logic.DelayThreshold.SLIDER_STEPS,
                     )
                 }
             }

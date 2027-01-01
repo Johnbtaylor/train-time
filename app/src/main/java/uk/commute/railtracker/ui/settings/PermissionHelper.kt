@@ -2,11 +2,13 @@ package uk.commute.railtracker.ui.settings
 
 import android.Manifest
 import android.app.AlarmManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 
 data class PermissionStatusSummary(
@@ -45,11 +47,12 @@ object PermissionHelper {
     }
 
     fun openAppDetailsSettings(context: Context) {
-        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", context.packageName, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = appDetailsIntent(context)
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            showSettingsUnavailableToast(context)
         }
-        context.startActivity(intent)
     }
 
     fun openNotificationSettings(context: Context) {
@@ -57,7 +60,7 @@ object PermissionHelper {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        startActivityWithFallback(context, intent)
     }
 
     fun openExactAlarmSettings(context: Context) {
@@ -65,6 +68,29 @@ object PermissionHelper {
             data = Uri.fromParts("package", context.packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        startActivityWithFallback(context, intent)
+    }
+
+    private fun startActivityWithFallback(context: Context, primary: Intent) {
+        try {
+            context.startActivity(primary)
+        } catch (_: ActivityNotFoundException) {
+            openAppDetailsSettings(context)
+        }
+    }
+
+    private fun appDetailsIntent(context: Context): Intent {
+        return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    private fun showSettingsUnavailableToast(context: Context) {
+        Toast.makeText(
+            context,
+            "Unable to open system settings on this device.",
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 }
