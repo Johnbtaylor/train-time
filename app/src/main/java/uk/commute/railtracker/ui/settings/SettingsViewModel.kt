@@ -15,6 +15,7 @@ import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.preferences.PreferencesRepository
 import uk.commute.railtracker.data.preferences.UserPreferences
 import uk.commute.railtracker.data.stations.StationRepository
+import uk.commute.railtracker.domain.logic.ScheduleEdits
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.NotificationSchedule
 import uk.commute.railtracker.domain.model.Station
@@ -61,15 +62,17 @@ class SettingsViewModel(
 
     fun setHomeStation(station: Station) {
         viewModelScope.launch {
-            preferencesRepository.setHomeStation(station)
-            WorkScheduler.enqueueImmediateRefresh(appContext)
+            if (preferencesRepository.setHomeStation(station)) {
+                WorkScheduler.enqueueImmediateRefresh(appContext)
+            }
         }
     }
 
     fun setWorkStation(station: Station) {
         viewModelScope.launch {
-            preferencesRepository.setWorkStation(station)
-            WorkScheduler.enqueueImmediateRefresh(appContext)
+            if (preferencesRepository.setWorkStation(station)) {
+                WorkScheduler.enqueueImmediateRefresh(appContext)
+            }
         }
     }
 
@@ -127,37 +130,37 @@ class SettingsViewModel(
 
     fun upsertSchedule(schedule: NotificationSchedule) {
         viewModelScope.launch {
-            val current = preferencesRepository.currentPreferences().schedules
-            val previousIds = current.map { it.id }.toSet()
-            val updated = if (current.any { it.id == schedule.id }) {
-                current.map { if (it.id == schedule.id) schedule else it }
-            } else {
-                current + schedule
-            }.sortedWith(compareBy({ it.hour }, { it.minute }))
-
-            preferencesRepository.saveSchedules(updated)
-            alarmScheduler.rescheduleAll(updated, previousIds)
+            val result = preferencesRepository.updateSchedules { current ->
+                ScheduleEdits.upsert(current, schedule)
+            }
+            alarmScheduler.rescheduleAll(
+                schedules = result.updated,
+                previousScheduleIds = result.previous.map { it.id }.toSet(),
+            )
         }
     }
 
     fun toggleScheduleEnabled(scheduleId: String, enabled: Boolean) {
         viewModelScope.launch {
-            val current = preferencesRepository.currentPreferences().schedules
-            val updated = current.map {
-                if (it.id == scheduleId) it.copy(enabled = enabled) else it
+            val result = preferencesRepository.updateSchedules { current ->
+                ScheduleEdits.toggle(current, scheduleId, enabled)
             }
-            preferencesRepository.saveSchedules(updated)
-            alarmScheduler.rescheduleAll(updated)
+            alarmScheduler.rescheduleAll(
+                schedules = result.updated,
+                previousScheduleIds = result.previous.map { it.id }.toSet(),
+            )
         }
     }
 
     fun deleteSchedule(scheduleId: String) {
         viewModelScope.launch {
-            val current = preferencesRepository.currentPreferences().schedules
-            val previousIds = current.map { it.id }.toSet()
-            val updated = current.filterNot { it.id == scheduleId }
-            preferencesRepository.saveSchedules(updated)
-            alarmScheduler.rescheduleAll(updated, previousIds)
+            val result = preferencesRepository.updateSchedules { current ->
+                ScheduleEdits.delete(current, scheduleId)
+            }
+            alarmScheduler.rescheduleAll(
+                schedules = result.updated,
+                previousScheduleIds = result.previous.map { it.id }.toSet(),
+            )
         }
     }
 

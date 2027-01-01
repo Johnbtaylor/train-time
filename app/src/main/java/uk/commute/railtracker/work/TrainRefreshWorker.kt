@@ -14,12 +14,12 @@ class TrainRefreshWorker(
     override suspend fun doWork(): Result {
         val app = applicationContext as? RailTrackerApplication ?: return Result.failure()
 
-        val result = app.container.commuteRepository.refreshLiveBoard(
+        val outcome = app.container.commuteRepository.refreshLiveBoard(
             respectAutoSwap = true,
             updateWidget = true,
         )
 
-        return when (result) {
+        return when (val result = outcome.result) {
             is ApiResult.Success -> Result.success()
             is ApiResult.Error -> result.toWorkResult(runAttemptCount)
         }

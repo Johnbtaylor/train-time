@@ -440,7 +440,7 @@ fun SettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     PermissionChecklistRow(
                         title = "Exact Alarms",
-                        subtitle = "Ensures scheduled train checks fire on time even in Doze mode.",
+                        subtitle = "Required for on-time checks; without it, Android may delay checks in Doze mode.",
                         granted = permissions.exactAlarmsGranted,
                         actionLabel = "Allow",
                         onFix = { PermissionHelper.openExactAlarmSettings(context) },
@@ -475,13 +475,16 @@ fun SettingsScreen(
 
     // Station picker modal
     stationPickerTarget?.let { target ->
+        val isHome = target == StationPickTarget.HOME
         StationPickerDialog(
-            title = if (target == StationPickTarget.HOME) "Select Home Station" else "Select Work Station",
-            selectedCrs = if (target == StationPickTarget.HOME) prefs.homeStation.crs else prefs.workStation.crs,
+            title = if (isHome) "Select Home Station" else "Select Work Station",
+            selectedCrs = if (isHome) prefs.homeStation.crs else prefs.workStation.crs,
+            disabledCrs = if (isHome) prefs.workStation.crs else prefs.homeStation.crs,
+            disabledReason = if (isHome) "Already your Work station" else "Already your Home station",
             results = stationSearchResults,
             onQueryChange = onSearchStations,
             onStationSelected = { station ->
-                if (target == StationPickTarget.HOME) {
+                if (isHome) {
                     onSelectHomeStation(station)
                 } else {
                     onSelectWorkStation(station)

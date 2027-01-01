@@ -61,4 +61,21 @@ class WorkerRetryPolicyTest {
         assertTrue(prefs.isAutoSwapActive(start + 59 * 60_000L))
         assertEquals(false, prefs.isAutoSwapActive(start + 60 * 60_000L))
     }
+
+    @Test
+    fun `isFinalFailure aligns with retry limit and produces actionable messages`() {
+        val transient = ApiResult.Error("Timeout")
+        assertEquals(false, transient.isFinalFailure(runAttemptCount = 0))
+        assertEquals(false, transient.isFinalFailure(runAttemptCount = 1))
+        assertTrue(transient.isFinalFailure(runAttemptCount = 2))
+        assertTrue(transient.toScheduledFailureMessage().contains("No connection"))
+
+        val authError = ApiResult.Error("Unauthorized", httpCode = 401)
+        assertTrue(authError.isFinalFailure(runAttemptCount = 0))
+        assertTrue(authError.toScheduledFailureMessage().contains("API key"))
+
+        val missingKey = ApiResult.Error("Missing key", isMissingApiKey = true)
+        assertTrue(missingKey.isFinalFailure(runAttemptCount = 0))
+        assertTrue(missingKey.toScheduledFailureMessage().contains("API key"))
+    }
 }

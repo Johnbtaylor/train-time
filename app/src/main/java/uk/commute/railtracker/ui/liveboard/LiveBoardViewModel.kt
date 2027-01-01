@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import uk.commute.railtracker.data.CommuteRepository
 import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.preferences.PreferencesRepository
@@ -49,6 +53,7 @@ class LiveBoardViewModel(
 ) : ViewModel() {
 
     private val transientState = MutableStateFlow(TransientState())
+    private val swapMutex = Mutex()
     private var refreshJob: Job? = null
     private val refreshToken = AtomicLong(0L)
 
@@ -81,18 +86,31 @@ class LiveBoardViewModel(
     }
 
     fun refresh() {
-        launchExclusiveRefresh(toggleSwapFirst = false)
+        launchExclusiveRefresh()
     }
 
+    /**
+     * Separates the non-idempotent state mutation from the cancellable network fetch (N1).
+     * Any in-flight fetch is cancelled immediately, the direction toggle is serialized and
+     * guaranteed to complete, and only then is a fresh cancellable fetch launched.
+     */
     fun swapDirection() {
-        launchExclusiveRefresh(toggleSwapFirst = true)
+        refreshJob?.cancel()
+        viewModelScope.launch {
+            swapMutex.withLock {
+                withContext(NonCancellable) {
+                    preferencesRepository.toggleSwapDirection()
+                }
+            }
+            launchExclusiveRefresh()
+        }
     }
 
     fun toggleDisruptionsExpanded() {
         transientState.update { it.copy(disruptionsExpanded = !it.disruptionsExpanded) }
     }
 
-    private fun launchExclusiveRefresh(toggleSwapFirst: Boolean) {
+    private fun launchExclusiveRefresh() {
         refreshJob?.cancel()
         val token = refreshToken.incrementAndGet()
 
@@ -101,26 +119,27 @@ class LiveBoardViewModel(
                 it.copy(isRefreshing = true, errorMessage = null, isMissingApiKey = false)
             }
             try {
-                if (toggleSwapFirst) {
-                    preferencesRepository.toggleSwapDirection()
-                }
-                when (val result = commuteRepository.refreshLiveBoard(respectAutoSwap = true, updateWidget = true)) {
+                val outcome = commuteRepository.refreshLiveBoard(
+                    respectAutoSwap = true,
+                    updateWidget = true,
+                )
+                if (refreshToken.get() != token) return@launch
+
+                when (val result = outcome.result) {
                     is ApiResult.Success -> {
-                        if (refreshToken.get() == token) {
-                            transientState.update {
-                                it.copy(isRefreshing = false, errorMessage = null, isMissingApiKey = false)
-                            }
+                        transientState.update {
+                            it.copy(isRefreshing = false, errorMessage = null, isMissingApiKey = false)
                         }
                     }
                     is ApiResult.Error -> {
-                        if (refreshToken.get() == token) {
-                            transientState.update {
-                                it.copy(
-                                    isRefreshing = false,
-                                    errorMessage = result.message,
-                                    isMissingApiKey = result.isMissingApiKey,
-                                )
-                            }
+                        // Ignore errors from stale-route fetches that CommuteRepository discarded (N3).
+                        val shouldDisplayError = outcome.committed || result.isMissingApiKey
+                        transientState.update {
+                            it.copy(
+                                isRefreshing = false,
+                                errorMessage = if (shouldDisplayError) result.message else null,
+                                isMissingApiKey = result.isMissingApiKey,
+                            )
                         }
                     }
                 }

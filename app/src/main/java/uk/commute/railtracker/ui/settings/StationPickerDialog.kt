@@ -30,16 +30,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import uk.commute.railtracker.domain.logic.StationSelectionValidator
 import uk.commute.railtracker.domain.model.Station
 
 @Composable
 fun StationPickerDialog(
     title: String,
     selectedCrs: String,
+    disabledCrs: String,
+    disabledReason: String,
     results: List<Station>,
     onQueryChange: (String) -> Unit,
     onStationSelected: (Station) -> Unit,
@@ -115,10 +119,13 @@ fun StationPickerDialog(
                         key = { it.crs },
                     ) { station ->
                         val isSelected = station.crs.equals(selectedCrs, ignoreCase = true)
+                        val isDisabled = !StationSelectionValidator.canSelectCrs(station.crs, disabledCrs)
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onStationSelected(station) }
+                                .alpha(if (isDisabled) 0.5f else 1f)
+                                .clickable(enabled = !isDisabled) { onStationSelected(station) }
                                 .padding(horizontal = 8.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -128,12 +135,19 @@ fun StationPickerDialog(
                                     text = station.name,
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
+                                    color = when {
+                                        isDisabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        isSelected -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurface
                                     },
                                 )
+                                if (isDisabled) {
+                                    Text(
+                                        text = disabledReason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(8.dp),

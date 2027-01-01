@@ -183,8 +183,8 @@ private fun WidgetContent(
             ) {
                 val emptyText = when {
                     prefs.effectiveApiKey.isBlank() -> "Add API key in Settings"
-                    hasError -> prefs.lastError.orEmpty()
                     matchingBoard == null && prefs.cachedBoard != null -> "Updating $routeLabel…"
+                    hasError -> prefs.lastError.orEmpty()
                     matchingBoard != null -> "No upcoming trains found"
                     else -> "Tap refresh for live trains"
                 }

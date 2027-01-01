@@ -37,9 +37,11 @@ object WorkScheduler {
     fun enqueueScheduledCheck(
         context: Context,
         scheduleId: String,
+        intendedTriggerAtMillis: Long = 0L,
     ) {
         val inputData = Data.Builder()
             .putString(ScheduledCheckWorker.KEY_SCHEDULE_ID, scheduleId)
+            .putLong(ScheduledCheckWorker.KEY_TRIGGER_AT_MILLIS, intendedTriggerAtMillis)
             .build()
 
         val request = OneTimeWorkRequestBuilder<ScheduledCheckWorker>()

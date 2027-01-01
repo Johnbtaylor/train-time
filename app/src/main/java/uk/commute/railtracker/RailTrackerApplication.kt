@@ -1,6 +1,8 @@
 package uk.commute.railtracker
 
 import android.app.Application
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,12 +63,22 @@ class RailTrackerApplication : Application() {
         container.disruptionNotifier.ensureChannelCreated()
 
         appScope.launch {
-            val prefs = container.preferencesRepository.currentPreferences()
-            container.alarmScheduler.rescheduleAll(prefs.schedules)
-            WorkScheduler.syncPeriodicWidgetRefresh(
-                context = this@RailTrackerApplication,
-                enabled = prefs.periodicWidgetRefreshEnabled,
-            )
+            try {
+                val prefs = container.preferencesRepository.currentPreferences()
+                container.alarmScheduler.rescheduleAll(prefs.schedules)
+                WorkScheduler.syncPeriodicWidgetRefresh(
+                    context = this@RailTrackerApplication,
+                    enabled = prefs.periodicWidgetRefreshEnabled,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to sync alarms and periodic refresh on startup", e)
+            }
         }
+    }
+
+    companion object {
+        private const val TAG = "RailTrackerApplication"
     }
 }

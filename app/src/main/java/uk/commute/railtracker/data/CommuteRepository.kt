@@ -8,7 +8,7 @@ import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.api.DarwinApiClient
 import uk.commute.railtracker.data.location.DirectionResolver
 import uk.commute.railtracker.data.preferences.PreferencesRepository
-import uk.commute.railtracker.domain.logic.RouteResolver
+import uk.commute.railtracker.domain.logic.CommitGate
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.DirectionSource
 import uk.commute.railtracker.domain.model.LiveBoardData
@@ -16,6 +16,11 @@ import uk.commute.railtracker.domain.model.ResolvedDirection
 import uk.commute.railtracker.domain.model.Station
 import uk.commute.railtracker.widget.RailTrackerWidget
 import java.util.concurrent.atomic.AtomicLong
+
+data class RefreshOutcome(
+    val result: ApiResult<LiveBoardData>,
+    val committed: Boolean,
+)
 
 class CommuteRepository(
     private val context: Context,
@@ -32,18 +37,18 @@ class CommuteRepository(
      * Resolves route, fetches departures, and conditionally updates the shared cached board
      * and Glance widget.
      *
-     * To prevent stale or mismatched-route overwrites (H2 / H5):
+     * To prevent stale or mismatched-route overwrites (H2 / H5 / N6):
      * - Network I/O runs without holding a lock so newer UI swaps are never blocked.
-     * - Before persisting, [commitMutex] serializes a fresh prefs read and discards the write
-     *   if the fetched route no longer matches the user's current active route (including
-     *   opposite-direction schedule overrides) or if a newer request has already committed.
+     * - Before persisting, [commitMutex] serializes a fresh prefs read and delegates to
+     *   [CommitGate.shouldCommit], discarding writes whose route no longer matches the user's
+     *   active route or that were superseded by a newer committed sequence.
      */
     suspend fun refreshLiveBoard(
         modeOverride: DirectionMode? = null,
         delayThresholdOverride: Int? = null,
         respectAutoSwap: Boolean = true,
         updateWidget: Boolean = true,
-    ): ApiResult<LiveBoardData> {
+    ): RefreshOutcome {
         val requestSequence = requestCounter.incrementAndGet()
         val prefs = preferencesRepository.currentPreferences()
         val route = directionResolver.resolveRoute(
@@ -65,14 +70,15 @@ class CommuteRepository(
 
         val committed = commitMutex.withLock {
             val latestPrefs = preferencesRepository.currentPreferences()
-            val expectedUserRoute = RouteResolver.routeFor(
-                prefs = latestPrefs,
+            val shouldCommit = CommitGate.shouldCommit(
+                fetchedRoute = route,
+                latestPrefs = latestPrefs,
+                requestSequence = requestSequence,
+                lastCommittedSequence = lastCommittedSequence,
                 nowEpochMillis = clockMillis(),
             )
-            val routeStillMatchesUser = RouteResolver.routesMatch(route, expectedUserRoute)
-            val isLatest = requestSequence >= lastCommittedSequence
 
-            if (routeStillMatchesUser && isLatest) {
+            if (shouldCommit) {
                 when (result) {
                     is ApiResult.Success -> preferencesRepository.saveCachedBoard(result.data)
                     is ApiResult.Error -> preferencesRepository.saveLastError(result.message)
@@ -88,7 +94,7 @@ class CommuteRepository(
             runCatching { RailTrackerWidget().updateAll(context) }
         }
 
-        return result
+        return RefreshOutcome(result = result, committed = committed)
     }
 
     suspend fun testConnection(

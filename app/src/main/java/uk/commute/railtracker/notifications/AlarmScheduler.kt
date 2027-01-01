@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import uk.commute.railtracker.domain.model.NotificationSchedule
 import java.time.ZonedDateTime
 
@@ -36,14 +37,19 @@ class AlarmScheduler(
         schedule: NotificationSchedule,
         now: ZonedDateTime = ZonedDateTime.now(),
     ): ZonedDateTime? {
+        cancelLegacyPendingIntent(schedule.id)
+
         val nextTrigger = ScheduleTimeCalculator.nextTriggerTime(schedule, now)
         if (nextTrigger == null) {
             cancelSchedule(schedule.id)
             return null
         }
 
-        val pendingIntent = buildPendingIntent(schedule.id)
         val triggerAtMillis = nextTrigger.toInstant().toEpochMilli()
+        val pendingIntent = buildPendingIntent(
+            scheduleId = schedule.id,
+            triggerAtMillis = triggerAtMillis,
+        )
 
         if (alarmManager.canScheduleExactAlarms()) {
             alarmManager.setExactAndAllowWhileIdle(
@@ -63,28 +69,66 @@ class AlarmScheduler(
     }
 
     fun cancelSchedule(scheduleId: String) {
-        val pendingIntent = buildPendingIntent(scheduleId)
+        cancelLegacyPendingIntent(scheduleId)
+        val pendingIntent = buildPendingIntent(scheduleId, triggerAtMillis = null)
         alarmManager.cancel(pendingIntent)
         pendingIntent.cancel()
     }
 
-    private fun buildPendingIntent(scheduleId: String): PendingIntent {
+    private fun buildPendingIntent(
+        scheduleId: String,
+        triggerAtMillis: Long?,
+    ): PendingIntent {
         val intent = Intent(context, ScheduleAlarmReceiver::class.java).apply {
             action = ACTION_SCHEDULED_CHECK
+            data = buildScheduleUri(scheduleId)
             putExtra(EXTRA_SCHEDULE_ID, scheduleId)
+            if (triggerAtMillis != null) {
+                putExtra(EXTRA_TRIGGER_AT_MILLIS, triggerAtMillis)
+            }
         }
-        val requestCode = REQUEST_CODE_BASE + (scheduleId.hashCode() and 0x7FFF)
         return PendingIntent.getBroadcast(
             context,
-            requestCode,
+            0,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 
+    /**
+     * Disarms any alarm previously armed with the legacy no-data PendingIntent (pre-M8)
+     * without allocating a new PendingIntent on fresh installs.
+     */
+    private fun cancelLegacyPendingIntent(scheduleId: String) {
+        val legacyIntent = Intent(context, ScheduleAlarmReceiver::class.java).apply {
+            action = ACTION_SCHEDULED_CHECK
+            putExtra(EXTRA_SCHEDULE_ID, scheduleId)
+        }
+        val legacyRequestCode = LEGACY_REQUEST_CODE_BASE + (scheduleId.hashCode() and 0x7FFF)
+        val existing = PendingIntent.getBroadcast(
+            context,
+            legacyRequestCode,
+            legacyIntent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (existing != null) {
+            alarmManager.cancel(existing)
+            existing.cancel()
+        }
+    }
+
+    private fun buildScheduleUri(scheduleId: String): Uri {
+        return Uri.Builder()
+            .scheme("railtracker")
+            .authority("schedule")
+            .appendPath(scheduleId)
+            .build()
+    }
+
     companion object {
         const val ACTION_SCHEDULED_CHECK = "uk.commute.railtracker.ACTION_SCHEDULED_CHECK"
         const val EXTRA_SCHEDULE_ID = "extra_schedule_id"
-        private const val REQUEST_CODE_BASE = 4000
+        const val EXTRA_TRIGGER_AT_MILLIS = "extra_trigger_at_millis"
+        private const val LEGACY_REQUEST_CODE_BASE = 4000
     }
 }
