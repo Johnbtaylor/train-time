@@ -33,6 +33,40 @@ class BoardReclassifierTest {
     }
 
     @Test
+    fun `forSharedCache reclassifies scheduled override board back to user default threshold (R6)`() {
+        // Scheduled check had a 10-min threshold, so a 5-min-late train came back as ON_TIME
+        val scheduledBoard = LiveBoardData(
+            originCrs = "KGL",
+            originName = "Kings Langley",
+            destinationCrs = "EUS",
+            destinationName = "London Euston",
+            generatedAt = "2026-05-01T07:10:00+01:00",
+            updatedEpochMillis = 1_700_000_000_000L,
+            trains = listOf(
+                TrainService("1", "07:42", "07:47", "2", "LNR", TrainStatus.ON_TIME, 5),
+                TrainService("2", "08:02", "08:04", "2", "LNR", TrainStatus.ON_TIME, 2),
+            ),
+        )
+
+        val cached = BoardReclassifier.forSharedCache(
+            board = scheduledBoard,
+            delayThresholdOverride = 10,
+            defaultDelayThresholdMinutes = 3,
+        )
+        // Shared cache must reflect user's 3-min default: 5-min-late is DELAYED, 2-min-late stays ON_TIME
+        assertEquals(TrainStatus.DELAYED, cached.trains[0].status)
+        assertEquals(TrainStatus.ON_TIME, cached.trains[1].status)
+
+        // When no override was used, board is returned untouched
+        val unoverridden = BoardReclassifier.forSharedCache(
+            board = scheduledBoard,
+            delayThresholdOverride = null,
+            defaultDelayThresholdMinutes = 3,
+        )
+        assertEquals(scheduledBoard, unoverridden)
+    }
+
+    @Test
     fun `DelayThreshold clamp enforces single 1 to 30 minute range`() {
         assertEquals(1, DelayThreshold.clamp(0))
         assertEquals(1, DelayThreshold.clamp(-5))

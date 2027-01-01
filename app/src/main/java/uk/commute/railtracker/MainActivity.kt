@@ -94,6 +94,8 @@ class MainActivity : ComponentActivity() {
                             onToggleSchedule = vm::toggleScheduleEnabled,
                             onDeleteSchedule = vm::deleteSchedule,
                             onRescheduleAlarms = vm::rescheduleAllAlarms,
+                            onMarkLocationPermissionRequested = vm::markLocationPermissionRequested,
+                            onMarkNotificationsPermissionRequested = vm::markNotificationsPermissionRequested,
                         )
                     }
                 }

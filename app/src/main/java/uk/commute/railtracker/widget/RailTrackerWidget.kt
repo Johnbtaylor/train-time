@@ -112,6 +112,8 @@ private fun WidgetContent(
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         // Header: Route + Swap + Refresh
+        // R4: Use full 48dp height when resized tall (>=160dp); in compact 4x2 cells (minHeight 110dp),
+        // 48dp width x 36dp height keeps all 3 train rows legible without vertical clipping.
         val widgetSize = androidx.glance.LocalSize.current
         val buttonHeight = if (widgetSize.height >= 160.dp) 48.dp else 36.dp
         val buttonWidth = 48.dp

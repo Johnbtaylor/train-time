@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import uk.commute.railtracker.RailTrackerApplication
+import uk.commute.railtracker.data.RefreshOutcome
 import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.domain.logic.ScheduleLateness
 import uk.commute.railtracker.domain.logic.ScheduleLatenessOutcome
@@ -43,7 +44,7 @@ class ScheduledCheckWorker(
         }
 
         // 1. Resolve route using schedule's direction override (ignoring temporary auto-swap)
-        // 2. Fetch next 3 trains & conditionally update Glance widget cache if route matches user's active route
+        // 2. Fetch next 3 trains & conditionally update Glance widget cache (reclassified with default threshold, R6)
         val outcome = app.container.commuteRepository.refreshLiveBoard(
             modeOverride = schedule.directionOverride,
             delayThresholdOverride = schedule.delayThresholdMinutes,
@@ -53,30 +54,33 @@ class ScheduledCheckWorker(
 
         // 3. On success, clear any prior failure notice (P2) and alert on delays/cancellations;
         //    on final failure, post a quiet status notice (M4).
-        return when (val result = outcome.result) {
-            is ApiResult.Success -> {
-                app.container.disruptionNotifier.cancelCheckFailedNotification(schedule.id)
-                val payload = NotificationFormatter.buildDisruptionPayload(
-                    board = result.data,
-                    delayThresholdMinutes = schedule.delayThresholdMinutes,
-                )
-                if (payload != null) {
-                    app.container.disruptionNotifier.showDisruptionNotification(
-                        payload = payload,
-                        scheduleId = schedule.id,
+        return when (outcome) {
+            RefreshOutcome.SkippedAsDuplicate -> Result.success()
+            is RefreshOutcome.Completed -> when (val result = outcome.result) {
+                is ApiResult.Success -> {
+                    app.container.disruptionNotifier.cancelCheckFailedNotification(schedule.id)
+                    val payload = NotificationFormatter.buildDisruptionPayload(
+                        board = result.data,
+                        delayThresholdMinutes = schedule.delayThresholdMinutes,
                     )
+                    if (payload != null) {
+                        app.container.disruptionNotifier.showDisruptionNotification(
+                            payload = payload,
+                            scheduleId = schedule.id,
+                        )
+                    }
+                    Result.success()
                 }
-                Result.success()
-            }
-            is ApiResult.Error -> {
-                if (result.isFinalFailure(runAttemptCount)) {
-                    app.container.disruptionNotifier.showCheckFailedNotification(
-                        scheduleTimeLabel = schedule.formattedTime(),
-                        reasonMessage = result.toScheduledFailureMessage(),
-                        scheduleId = schedule.id,
-                    )
+                is ApiResult.Error -> {
+                    if (result.isFinalFailure(runAttemptCount)) {
+                        app.container.disruptionNotifier.showCheckFailedNotification(
+                            scheduleTimeLabel = schedule.formattedTime(),
+                            reasonMessage = result.toScheduledFailureMessage(),
+                            scheduleId = schedule.id,
+                        )
+                    }
+                    result.toWorkResult(runAttemptCount)
                 }
-                result.toWorkResult(runAttemptCount)
             }
         }
     }

@@ -21,8 +21,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uk.commute.railtracker.data.CommuteRepository
+import uk.commute.railtracker.data.RefreshOutcome
 import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.preferences.PreferencesRepository
+import uk.commute.railtracker.data.preferences.SwapResult
 import uk.commute.railtracker.data.preferences.UserPreferences
 import uk.commute.railtracker.domain.logic.AutoSwapExpiry
 import uk.commute.railtracker.domain.logic.BoardFreshness
@@ -130,21 +132,37 @@ class LiveBoardViewModel(
     }
 
     /**
-     * Separates the non-idempotent state mutation from the cancellable network fetch (N1).
+     * Separates the non-idempotent state mutation from the cancellable network fetch (N1, R2).
      * Any in-flight fetch is cancelled immediately, the direction toggle is serialized and
-     * guaranteed to complete, the expiry refresh worker is synced (N2), and only then is
-     * a fresh cancellable fetch launched.
+     * guaranteed to complete, the expiry refresh worker is synced only on [SwapResult.Saved],
+     * and only then is a fresh cancellable fetch launched.
      */
     fun swapDirection() {
         refreshJob?.cancel()
         viewModelScope.launch {
-            val newAutoSwapUntil = swapMutex.withLock {
+            val swapResult = swapMutex.withLock {
                 withContext(NonCancellable) {
                     preferencesRepository.toggleSwapDirection()
                 }
             }
-            WorkScheduler.syncAutoSwapExpiryRefresh(appContext, newAutoSwapUntil, clockMillis())
-            launchExclusiveRefresh(dedupeWindowMs = 0L)
+            when (swapResult) {
+                is SwapResult.Saved -> {
+                    WorkScheduler.syncAutoSwapExpiryRefresh(
+                        appContext,
+                        swapResult.autoSwapUntil,
+                        clockMillis(),
+                    )
+                    launchExclusiveRefresh(dedupeWindowMs = 0L)
+                }
+                SwapResult.Failed -> {
+                    transientState.update {
+                        it.copy(
+                            isRefreshing = false,
+                            errorMessage = "Couldn't swap direction. Try again.",
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -168,26 +186,28 @@ class LiveBoardViewModel(
                 )
                 if (refreshToken.get() != token) return@launch
 
-                if (outcome.skippedAsRecentDuplicate) {
-                    transientState.update { it.copy(isRefreshing = false) }
-                    return@launch
-                }
-
-                when (val result = outcome.result) {
-                    is ApiResult.Success -> {
-                        transientState.update {
-                            it.copy(isRefreshing = false, errorMessage = null, isMissingApiKey = false)
-                        }
+                when (outcome) {
+                    RefreshOutcome.SkippedAsDuplicate -> {
+                        transientState.update { it.copy(isRefreshing = false) }
                     }
-                    is ApiResult.Error -> {
-                        // Ignore errors from stale-route fetches that CommuteRepository discarded (N3).
-                        val shouldDisplayError = outcome.committed || result.isMissingApiKey
-                        transientState.update {
-                            it.copy(
-                                isRefreshing = false,
-                                errorMessage = if (shouldDisplayError) result.message else null,
-                                isMissingApiKey = result.isMissingApiKey,
-                            )
+                    is RefreshOutcome.Completed -> {
+                        when (val result = outcome.result) {
+                            is ApiResult.Success -> {
+                                transientState.update {
+                                    it.copy(isRefreshing = false, errorMessage = null, isMissingApiKey = false)
+                                }
+                            }
+                            is ApiResult.Error -> {
+                                // Ignore errors from stale-route fetches that CommuteRepository discarded (N3).
+                                val shouldDisplayError = outcome.committed || result.isMissingApiKey
+                                transientState.update {
+                                    it.copy(
+                                        isRefreshing = false,
+                                        errorMessage = if (shouldDisplayError) result.message else null,
+                                        isMissingApiKey = result.isMissingApiKey,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

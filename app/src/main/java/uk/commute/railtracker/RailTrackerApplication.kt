@@ -66,6 +66,10 @@ class RailTrackerApplication : Application() {
             try {
                 container.preferencesRepository.migrateLegacyApiKeyIfNeeded()
                 val prefs = container.preferencesRepository.currentPreferences()
+                if (!prefs.legacyAlarmCleanupDone) {
+                    container.alarmScheduler.cleanupLegacyAlarms(prefs.schedules.map { it.id })
+                    container.preferencesRepository.markLegacyAlarmCleanupDone()
+                }
                 container.alarmScheduler.rescheduleAll(prefs.schedules)
                 WorkScheduler.syncPeriodicWidgetRefresh(
                     context = this@RailTrackerApplication,

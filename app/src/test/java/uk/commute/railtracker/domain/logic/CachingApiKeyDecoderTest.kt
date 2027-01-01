@@ -6,13 +6,19 @@ import uk.commute.railtracker.data.preferences.KeyCipher
 
 class CachingApiKeyDecoderTest {
 
-    private class CountingCipher : KeyCipher {
+    private class CountingCipher(
+        var failNextDecrypts: Int = 0,
+    ) : KeyCipher {
         var decryptCalls = 0
 
         override fun encrypt(plainText: String): Result<String> = Result.success("ENC[$plainText]")
 
         override fun decrypt(cipherText: String): Result<String> {
             decryptCalls++
+            if (failNextDecrypts > 0) {
+                failNextDecrypts--
+                return Result.failure(IllegalStateException("Transient keystore2 busy"))
+            }
             return if (cipherText.startsWith("ENC[") && cipherText.endsWith("]")) {
                 Result.success(cipherText.removePrefix("ENC[").removeSuffix("]"))
             } else {
@@ -45,6 +51,23 @@ class CachingApiKeyDecoderTest {
         assertEquals(2, cipher.decryptCalls)
 
         assertEquals(DecodedApiKey.Empty, decoder.decode(null))
+        assertEquals(2, cipher.decryptCalls)
+    }
+
+    @Test
+    fun `Unreadable result is never cached so transient Keystore failure recovers on retry (R1)`() {
+        val cipher = CountingCipher(failNextDecrypts = 1)
+        val decoder = CachingApiKeyDecoder(cipher)
+        val stored = "enc_v1:ENC[recovered-key]"
+
+        assertEquals(DecodedApiKey.Unreadable, decoder.decode(stored))
+        assertEquals(1, cipher.decryptCalls)
+
+        // Second call retries the same ciphertext and recovers, then caches Available
+        assertEquals(DecodedApiKey.Available("recovered-key"), decoder.decode(stored))
+        assertEquals(2, cipher.decryptCalls)
+
+        assertEquals(DecodedApiKey.Available("recovered-key"), decoder.decode(stored))
         assertEquals(2, cipher.decryptCalls)
     }
 }

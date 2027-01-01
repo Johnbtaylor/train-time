@@ -8,8 +8,9 @@ import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.api.DarwinApiClient
 import uk.commute.railtracker.data.location.DirectionResolver
 import uk.commute.railtracker.data.preferences.PreferencesRepository
+import uk.commute.railtracker.domain.logic.BoardReclassifier
 import uk.commute.railtracker.domain.logic.CommitGate
-import uk.commute.railtracker.domain.logic.RouteResolver
+import uk.commute.railtracker.domain.logic.RefreshDeduper
 import uk.commute.railtracker.domain.model.ActiveRoute
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.DirectionSource
@@ -19,11 +20,13 @@ import uk.commute.railtracker.domain.model.Station
 import uk.commute.railtracker.widget.RailTrackerWidget
 import java.util.concurrent.atomic.AtomicLong
 
-data class RefreshOutcome(
-    val result: ApiResult<LiveBoardData>,
-    val committed: Boolean,
-    val skippedAsRecentDuplicate: Boolean = false,
-)
+sealed interface RefreshOutcome {
+    data object SkippedAsDuplicate : RefreshOutcome
+    data class Completed(
+        val result: ApiResult<LiveBoardData>,
+        val committed: Boolean,
+    ) : RefreshOutcome
+}
 
 class CommuteRepository(
     private val context: Context,
@@ -41,15 +44,16 @@ class CommuteRepository(
 
     /**
      * Resolves route, fetches departures, and conditionally updates the shared cached board
-     * and Glance widget.
-     *
-     * To prevent stale or mismatched-route overwrites (H2 / H5 / N6 / N4):
-     * - Network I/O runs without holding a lock so newer UI swaps are never blocked.
-     * - Before persisting, [commitMutex] serializes a fresh prefs read and delegates to
-     *   [CommitGate.shouldCommit], comparing against [lastCommittedSuccessSequence] so an older
-     *   success can clear a newer error while an older error cannot overwrite a newer success.
-     * - When [dedupeWindowMs] > 0 (used by automatic onStart refreshes, N9), skips firing a
-     *   duplicate API call if a refresh for the exact same route started within that window.
+     * and Glance widget:
+     * - **Deduplication (N9/R5):** When [dedupeWindowMs] > 0 and [modeOverride] is null, skips
+     *   duplicate same-route fetches started within that window, returning [RefreshOutcome.SkippedAsDuplicate].
+     * - **Commit gate (H2/H5/N4/N6):** Network I/O runs unlocked; before persisting, [commitMutex]
+     *   serializes a fresh prefs read and checks [CommitGate.shouldCommit] against
+     *   [lastCommittedSuccessSequence] so stale/mismatched writes are discarded and older successes
+     *   still clear newer errors.
+     * - **Threshold isolation (R6):** When [delayThresholdOverride] is set (scheduled checks), the
+     *   returned [RefreshOutcome.Completed.result] uses the override for notification evaluation,
+     *   while the shared cache is reclassified with the user's default threshold via [BoardReclassifier.forSharedCache].
      */
     suspend fun refreshLiveBoard(
         modeOverride: DirectionMode? = null,
@@ -68,12 +72,13 @@ class CommuteRepository(
         if (modeOverride == null) {
             val now = clockMillis()
             val shouldSkip = dedupeMutex.withLock {
-                val previousRoute = lastRefreshStartedRoute
-                val elapsed = now - lastRefreshStartedAtMs
-                if (dedupeWindowMs > 0L &&
-                    previousRoute != null &&
-                    RouteResolver.routesMatch(previousRoute, route) &&
-                    elapsed in 0L until dedupeWindowMs
+                if (RefreshDeduper.shouldSkip(
+                        previousRoute = lastRefreshStartedRoute,
+                        previousStartedAtMs = lastRefreshStartedAtMs,
+                        route = route,
+                        nowMs = now,
+                        windowMs = dedupeWindowMs,
+                    )
                 ) {
                     true
                 } else {
@@ -83,21 +88,7 @@ class CommuteRepository(
                 }
             }
             if (shouldSkip) {
-                val placeholder = prefs.cachedBoard ?: LiveBoardData(
-                    originCrs = route.origin.crs,
-                    originName = route.origin.name,
-                    destinationCrs = route.destination.crs,
-                    destinationName = route.destination.name,
-                    generatedAt = "",
-                    updatedEpochMillis = 0L,
-                    directionSource = route.source,
-                    resolvedDirection = route.resolvedDirection,
-                )
-                return RefreshOutcome(
-                    result = ApiResult.Success(placeholder),
-                    committed = false,
-                    skippedAsRecentDuplicate = true,
-                )
+                return RefreshOutcome.SkippedAsDuplicate
             }
         }
 
@@ -127,7 +118,12 @@ class CommuteRepository(
             if (shouldCommit) {
                 when (result) {
                     is ApiResult.Success -> {
-                        preferencesRepository.saveCachedBoard(result.data)
+                        val boardForCache = BoardReclassifier.forSharedCache(
+                            board = result.data,
+                            delayThresholdOverride = delayThresholdOverride,
+                            defaultDelayThresholdMinutes = latestPrefs.defaultDelayThresholdMinutes,
+                        )
+                        preferencesRepository.saveCachedBoard(boardForCache)
                         lastCommittedSuccessSequence = requestSequence
                     }
                     is ApiResult.Error -> {
@@ -144,7 +140,7 @@ class CommuteRepository(
             notifyWidgetUpdated()
         }
 
-        return RefreshOutcome(result = result, committed = committed)
+        return RefreshOutcome.Completed(result = result, committed = committed)
     }
 
     suspend fun notifyWidgetUpdated() {

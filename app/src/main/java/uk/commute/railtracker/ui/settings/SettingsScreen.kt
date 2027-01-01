@@ -58,10 +58,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +110,8 @@ fun SettingsScreen(
     onToggleSchedule: (String, Boolean) -> Unit,
     onDeleteSchedule: (String) -> Unit,
     onRescheduleAlarms: () -> Unit,
+    onMarkLocationPermissionRequested: () -> Unit,
+    onMarkNotificationsPermissionRequested: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -131,9 +133,7 @@ fun SettingsScreen(
     }
 
     var permissions by remember { mutableStateOf(PermissionHelper.checkAll(context)) }
-    // M9: Track permanent denials so tapping Grant/Enable falls back to system Settings.
-    var locationPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
-    var notificationsPermanentlyDenied by rememberSaveable { mutableStateOf(false) }
+    var permissionCheckTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(settingsErrorMessage) {
         if (!settingsErrorMessage.isNullOrBlank()) {
@@ -152,8 +152,7 @@ fun SettingsScreen(
                 val updated = PermissionHelper.checkAll(context)
                 val exactChanged = !permissions.exactAlarmsGranted && updated.exactAlarmsGranted
                 permissions = updated
-                if (updated.locationGranted) locationPermanentlyDenied = false
-                if (updated.notificationsGranted) notificationsPermanentlyDenied = false
+                permissionCheckTick++
                 if (exactChanged) {
                     onRescheduleAlarms()
                 }
@@ -165,38 +164,59 @@ fun SettingsScreen(
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
+    ) {
         permissions = PermissionHelper.checkAll(context)
-        if (granted) {
-            locationPermanentlyDenied = false
-        } else if (activity != null &&
-            !ActivityCompat.shouldShowRequestPermissionRationale(
-                activity,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-            )
-        ) {
-            locationPermanentlyDenied = true
-        }
+        permissionCheckTick++
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
+    ) {
         permissions = PermissionHelper.checkAll(context)
-        if (granted) {
-            notificationsPermanentlyDenied = false
-        } else if (activity != null &&
-            !ActivityCompat.shouldShowRequestPermissionRationale(
-                activity,
-                Manifest.permission.POST_NOTIFICATIONS,
-            )
-        ) {
-            notificationsPermanentlyDenied = true
-        }
+        permissionCheckTick++
     }
 
     LaunchedEffect(Unit) {
         permissions = PermissionHelper.checkAll(context)
+    }
+
+    // R3: Derive permanent denial from persisted requested-before flags so it survives closing Settings.
+    val locationPermanentlyDenied = remember(
+        prefs.locationPermissionRequested,
+        permissions.locationGranted,
+        permissionCheckTick,
+        activity,
+    ) {
+        val showRationale = activity?.let {
+            ActivityCompat.shouldShowRequestPermissionRationale(
+                it,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            )
+        } ?: true
+        uk.commute.railtracker.domain.logic.PermissionStateLogic.isPermanentlyDenied(
+            requestedBefore = prefs.locationPermissionRequested,
+            isGranted = permissions.locationGranted,
+            shouldShowRationale = showRationale,
+        )
+    }
+
+    val notificationsPermanentlyDenied = remember(
+        prefs.notificationsPermissionRequested,
+        permissions.notificationsGranted,
+        permissionCheckTick,
+        activity,
+    ) {
+        val showRationale = activity?.let {
+            ActivityCompat.shouldShowRequestPermissionRationale(
+                it,
+                Manifest.permission.POST_NOTIFICATIONS,
+            )
+        } ?: true
+        uk.commute.railtracker.domain.logic.PermissionStateLogic.isPermanentlyDenied(
+            requestedBefore = prefs.notificationsPermissionRequested,
+            isGranted = permissions.notificationsGranted,
+            shouldShowRationale = showRationale,
+        )
     }
 
     Scaffold(
@@ -501,6 +521,7 @@ fun SettingsScreen(
                             if (locationPermanentlyDenied) {
                                 PermissionHelper.openAppDetailsSettings(context)
                             } else {
+                                onMarkLocationPermissionRequested()
                                 locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
                             }
                         },
@@ -523,6 +544,7 @@ fun SettingsScreen(
                             if (notificationsPermanentlyDenied) {
                                 PermissionHelper.openNotificationSettings(context)
                             } else {
+                                onMarkNotificationsPermissionRequested()
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
                         },

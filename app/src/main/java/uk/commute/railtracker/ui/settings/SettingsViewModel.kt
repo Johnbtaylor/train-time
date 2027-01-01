@@ -70,6 +70,18 @@ class SettingsViewModel(
         _settingsErrorMessage.value = null
     }
 
+    fun markLocationPermissionRequested() {
+        viewModelScope.launch {
+            preferencesRepository.markLocationPermissionRequested()
+        }
+    }
+
+    fun markNotificationsPermissionRequested() {
+        viewModelScope.launch {
+            preferencesRepository.markNotificationsPermissionRequested()
+        }
+    }
+
     fun searchStations(query: String) {
         viewModelScope.launch {
             _stationSearchResults.value = stationRepository.searchStations(query, limit = 60)

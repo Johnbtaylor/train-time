@@ -60,6 +60,11 @@ enum class ApiKeySaveResult {
     IO_ERROR,
 }
 
+sealed interface SwapResult {
+    data class Saved(val autoSwapUntil: Long?) : SwapResult
+    data object Failed : SwapResult
+}
+
 data class ScheduleUpdateResult(
     val previous: List<NotificationSchedule>,
     val updated: List<NotificationSchedule>,
@@ -79,6 +84,9 @@ data class UserPreferences(
     val schedules: List<NotificationSchedule> = NotificationSchedule.defaultSchedules(),
     val cachedBoard: LiveBoardData? = null,
     val lastError: String? = null,
+    val locationPermissionRequested: Boolean = false,
+    val notificationsPermissionRequested: Boolean = false,
+    val legacyAlarmCleanupDone: Boolean = false,
 ) {
     val effectiveApiKey: String
         get() = apiKeyOverride.trim().ifEmpty { BuildConfig.RDM_API_KEY.trim() }
@@ -124,7 +132,7 @@ class PreferencesRepository(
 
             val autoSwapUntil = prefs[KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS]
 
-            // M12: Decode via ciphertext-keyed cache to avoid Keystore IPC on unrelated writes.
+            // M12 + R1: Decode via ciphertext-keyed cache (never caches Unreadable).
             val decodedKey = keyDecoder.decode(prefs[KEY_API_KEY_OVERRIDE])
             val migrationFailed = prefs[KEY_API_KEY_MIGRATION_FAILED] == true
             val apiKeyOverride = when (decodedKey) {
@@ -157,6 +165,9 @@ class PreferencesRepository(
                 schedules = schedules,
                 cachedBoard = cachedBoard,
                 lastError = prefs[KEY_LAST_ERROR],
+                locationPermissionRequested = prefs[KEY_LOCATION_PERMISSION_REQUESTED] == true,
+                notificationsPermissionRequested = prefs[KEY_NOTIFICATIONS_PERMISSION_REQUESTED] == true,
+                legacyAlarmCleanupDone = prefs[KEY_LEGACY_ALARM_CLEANUP_DONE] == true,
             )
         }
         .distinctUntilChanged()
@@ -183,6 +194,24 @@ class PreferencesRepository(
                 }
                 LegacyMigrationAction.NoOp -> Unit
             }
+        }
+    }
+
+    suspend fun markLegacyAlarmCleanupDone(): Boolean {
+        return safeEdit { prefs ->
+            prefs[KEY_LEGACY_ALARM_CLEANUP_DONE] = true
+        }
+    }
+
+    suspend fun markLocationPermissionRequested(): Boolean {
+        return safeEdit { prefs ->
+            prefs[KEY_LOCATION_PERMISSION_REQUESTED] = true
+        }
+    }
+
+    suspend fun markNotificationsPermissionRequested(): Boolean {
+        return safeEdit { prefs ->
+            prefs[KEY_NOTIFICATIONS_PERMISSION_REQUESTED] = true
         }
     }
 
@@ -262,13 +291,13 @@ class PreferencesRepository(
     }
 
     /**
-     * One-tap Swap action:
+     * One-tap Swap action (R2):
      * - In AUTO_LOCATION mode, toggles a temporary swap overlay that expires after [AUTO_SWAP_DURATION_MS] (60 min).
      * - In manual mode, permanently switches between HOME_TO_WORK and WORK_TO_HOME.
-     * Clears [KEY_LAST_ERROR] from the previous route (N3) and returns the new auto-swap expiry timestamp
-     * (or null when inactive / manual mode) so callers can sync expiry refresh work (N2).
+     * Clears [KEY_LAST_ERROR] from the previous route (N3) and returns [SwapResult.Saved] with the new
+     * auto-swap expiry timestamp (or null when inactive / manual mode), or [SwapResult.Failed] on IO error.
      */
-    suspend fun toggleSwapDirection(): Long? {
+    suspend fun toggleSwapDirection(): SwapResult {
         val now = clockMillis()
         var resultingAutoSwapUntil: Long? = null
         val saved = safeEdit { prefs ->
@@ -306,7 +335,7 @@ class PreferencesRepository(
                 }
             }
         }
-        return if (saved) resultingAutoSwapUntil else null
+        return if (saved) SwapResult.Saved(resultingAutoSwapUntil) else SwapResult.Failed
     }
 
     /**
@@ -430,5 +459,8 @@ class PreferencesRepository(
         private val KEY_SCHEDULES = stringPreferencesKey("notification_schedules_json")
         private val KEY_CACHED_BOARD = stringPreferencesKey("cached_live_board_json")
         private val KEY_LAST_ERROR = stringPreferencesKey("last_error_message")
+        private val KEY_LOCATION_PERMISSION_REQUESTED = booleanPreferencesKey("location_permission_requested")
+        private val KEY_NOTIFICATIONS_PERMISSION_REQUESTED = booleanPreferencesKey("notifications_permission_requested")
+        private val KEY_LEGACY_ALARM_CLEANUP_DONE = booleanPreferencesKey("legacy_alarm_cleanup_done")
     }
 }

@@ -37,8 +37,6 @@ class AlarmScheduler(
         schedule: NotificationSchedule,
         now: ZonedDateTime = ZonedDateTime.now(),
     ): ZonedDateTime? {
-        cancelLegacyPendingIntent(schedule.id)
-
         val nextTrigger = ScheduleTimeCalculator.nextTriggerTime(schedule, now)
         if (nextTrigger == null) {
             cancelSchedule(schedule.id)
@@ -69,10 +67,34 @@ class AlarmScheduler(
     }
 
     fun cancelSchedule(scheduleId: String) {
-        cancelLegacyPendingIntent(scheduleId)
         val pendingIntent = buildPendingIntent(scheduleId, triggerAtMillis = null)
         alarmManager.cancel(pendingIntent)
         pendingIntent.cancel()
+    }
+
+    /**
+     * One-time upgrade cleanup (P5): disarms any alarms previously armed with the legacy
+     * no-data PendingIntent scheme (pre-M8) without allocating new PendingIntents.
+     * Safe to delete entirely once all installs have upgraded past 1.0.0.
+     */
+    fun cleanupLegacyAlarms(scheduleIds: Collection<String>) {
+        for (scheduleId in scheduleIds) {
+            val legacyIntent = Intent(context, ScheduleAlarmReceiver::class.java).apply {
+                action = ACTION_SCHEDULED_CHECK
+                putExtra(EXTRA_SCHEDULE_ID, scheduleId)
+            }
+            val legacyRequestCode = LEGACY_REQUEST_CODE_BASE + (scheduleId.hashCode() and 0x7FFF)
+            val existing = PendingIntent.getBroadcast(
+                context,
+                legacyRequestCode,
+                legacyIntent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            )
+            if (existing != null) {
+                alarmManager.cancel(existing)
+                existing.cancel()
+            }
+        }
     }
 
     private fun buildPendingIntent(
@@ -93,28 +115,6 @@ class AlarmScheduler(
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-    }
-
-    /**
-     * Disarms any alarm previously armed with the legacy no-data PendingIntent (pre-M8)
-     * without allocating a new PendingIntent on fresh installs.
-     */
-    private fun cancelLegacyPendingIntent(scheduleId: String) {
-        val legacyIntent = Intent(context, ScheduleAlarmReceiver::class.java).apply {
-            action = ACTION_SCHEDULED_CHECK
-            putExtra(EXTRA_SCHEDULE_ID, scheduleId)
-        }
-        val legacyRequestCode = LEGACY_REQUEST_CODE_BASE + (scheduleId.hashCode() and 0x7FFF)
-        val existing = PendingIntent.getBroadcast(
-            context,
-            legacyRequestCode,
-            legacyIntent,
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-        )
-        if (existing != null) {
-            alarmManager.cancel(existing)
-            existing.cancel()
-        }
     }
 
     private fun buildScheduleUri(scheduleId: String): Uri {
