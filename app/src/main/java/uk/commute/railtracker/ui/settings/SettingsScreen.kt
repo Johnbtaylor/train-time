@@ -81,6 +81,7 @@ fun SettingsScreen(
     prefs: UserPreferences,
     stationSearchResults: List<Station>,
     connectionTestState: ConnectionTestState,
+    apiKeySaveError: String?,
     onNavigateBack: () -> Unit,
     onSearchStations: (String) -> Unit,
     onSelectHomeStation: (Station) -> Unit,
@@ -125,7 +126,7 @@ fun SettingsScreen(
     }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
+        contract = ActivityResultContracts.RequestPermission(),
     ) {
         permissions = PermissionHelper.checkAll(context)
     }
@@ -239,15 +240,22 @@ fun SettingsScreen(
             item(key = "api_key_section") {
                 SettingsSectionCard(title = "Rail Data Marketplace API") {
                     Text(
-                        text = if (prefs.hasBuildConfigKey && prefs.apiKeyOverride.isBlank()) {
-                            "Using default key from local.properties. Enter a key below to override."
-                        } else if (prefs.apiKeyOverride.isNotBlank()) {
-                            "Using encrypted custom API key stored in DataStore."
-                        } else {
-                            "Enter your Darwin LDBWS consumer key from raildata.org.uk."
+                        text = when {
+                            prefs.storedKeyUnreadable ->
+                                "Your saved API key couldn't be read (e.g. after a device restore). Please re-enter it."
+                            prefs.hasBuildConfigKey && prefs.apiKeyOverride.isBlank() ->
+                                "Using debug key from local.properties. Enter a key below to override."
+                            prefs.apiKeyOverride.isNotBlank() ->
+                                "Using encrypted custom API key stored in DataStore."
+                            else ->
+                                "Enter your Darwin LDBWS consumer key from raildata.org.uk."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (prefs.storedKeyUnreadable) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
 
                     OutlinedTextField(
@@ -302,6 +310,14 @@ fun SettingsScreen(
                             }
                             Text("Test Connection")
                         }
+                    }
+
+                    if (!apiKeySaveError.isNullOrBlank()) {
+                        Text(
+                            text = apiKeySaveError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
 
                     when (connectionTestState) {
@@ -402,23 +418,18 @@ fun SettingsScreen(
             item(key = "permissions_section") {
                 SettingsSectionCard(title = "Permissions Checklist") {
                     PermissionChecklistRow(
-                        title = "Location",
-                        subtitle = "Auto-detect whether you are near Home or Work.",
+                        title = "Location (Approximate)",
+                        subtitle = "Approximate location is used to detect whether you are closer to Home or Work.",
                         granted = permissions.locationGranted,
                         actionLabel = "Grant",
                         onFix = {
-                            locationPermissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                ),
-                            )
+                            locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
                         },
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     PermissionChecklistRow(
-                        title = "Background Location",
-                        subtitle = "Allow auto-direction during scheduled checks & widget updates (choose 'Allow all the time').",
+                        title = "Background Location (Optional)",
+                        subtitle = "Lets the widget and scheduled checks flip direction automatically without opening the app. Without it, background checks use your last known direction.",
                         granted = permissions.backgroundLocationGranted,
                         actionLabel = "Settings",
                         onFix = { PermissionHelper.openAppDetailsSettings(context) },

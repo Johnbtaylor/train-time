@@ -12,7 +12,7 @@ Native Android app (Kotlin, Jetpack Compose, Material 3, `minSdk 34`, `targetSdk
 ## Setup & Build
 
 1. Obtain a consumer key for **Live Departure Boards (LDBWS)** from [Rail Data Marketplace](https://raildata.org.uk/).
-2. Optionally set `RDM_API_KEY=<your_key>` in `local.properties` (see `local.properties.example`), or enter/override the key directly inside the app's **Settings** screen (stored encrypted via Android Keystore in DataStore).
+2. For **debug builds only**, you may optionally set `RDM_API_KEY=<your_key>` in `local.properties` (see `local.properties.example`). **Release builds** never embed a build-time key — enter your key in the app's **Settings** screen (stored encrypted via Android Keystore in DataStore).
 3. Run unit tests and build the debug APK:
    ```bash
    ./gradlew testDebugUnitTest assembleDebug

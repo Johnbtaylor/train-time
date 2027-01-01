@@ -25,10 +25,11 @@ class SwapDirectionWidgetAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         // Perform the non-idempotent toggle once outside WorkManager retries (H1),
-        // redraw immediately so the widget header flips, then enqueue a plain refresh.
+        // sync the auto-swap expiry refresh worker (N2), redraw immediately, then enqueue refresh.
         val app = context.applicationContext as? RailTrackerApplication
         if (app != null) {
-            app.container.preferencesRepository.toggleSwapDirection()
+            val newAutoSwapUntil = app.container.preferencesRepository.toggleSwapDirection()
+            WorkScheduler.syncAutoSwapExpiryRefresh(context, newAutoSwapUntil)
             runCatching { RailTrackerWidget().updateAll(context) }
         }
         WorkScheduler.enqueueImmediateRefresh(context)

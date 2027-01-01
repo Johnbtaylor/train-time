@@ -26,7 +26,7 @@ class CommitGateTest {
                 fetchedRoute = fetchedRoute,
                 latestPrefs = prefs,
                 requestSequence = 2L,
-                lastCommittedSequence = 1L,
+                lastCommittedSuccessSequence = 1L,
                 nowEpochMillis = now,
             ),
         )
@@ -48,7 +48,7 @@ class CommitGateTest {
                 fetchedRoute = fetchedRoute,
                 latestPrefs = swappedPrefs,
                 requestSequence = 2L,
-                lastCommittedSequence = 1L,
+                lastCommittedSuccessSequence = 1L,
                 nowEpochMillis = now + 1_000L,
             ),
         )
@@ -62,23 +62,21 @@ class CommitGateTest {
             lastResolvedDirection = ResolvedDirection.HOME_TO_WORK,
             autoSwapUntilEpochMillis = expiry,
         )
-        // Fetch started while auto-swap was active (EUS -> KGL)
         val fetchedSwappedRoute = RouteResolver.routeFor(prefs, nowEpochMillis = now)
 
-        // Commit happens after expiry -> active route reverted to KGL -> EUS -> must discard
         assertFalse(
             CommitGate.shouldCommit(
                 fetchedRoute = fetchedSwappedRoute,
                 latestPrefs = prefs,
                 requestSequence = 2L,
-                lastCommittedSequence = 1L,
+                lastCommittedSuccessSequence = 1L,
                 nowEpochMillis = expiry + 1_000L,
             ),
         )
     }
 
     @Test
-    fun `discards when an older request finishes after a newer sequence committed`() {
+    fun `discards older error or older success after a newer success already committed`() {
         val prefs = UserPreferences(directionMode = DirectionMode.HOME_TO_WORK)
         val fetchedRoute = RouteResolver.routeFor(prefs, nowEpochMillis = now)
 
@@ -87,7 +85,25 @@ class CommitGateTest {
                 fetchedRoute = fetchedRoute,
                 latestPrefs = prefs,
                 requestSequence = 1L,
-                lastCommittedSequence = 2L,
+                lastCommittedSuccessSequence = 2L,
+                nowEpochMillis = now,
+            ),
+        )
+    }
+
+    @Test
+    fun `commits older success after a newer error because errors do not advance lastCommittedSuccessSequence (N4)`() {
+        val prefs = UserPreferences(directionMode = DirectionMode.HOME_TO_WORK)
+        val fetchedRoute = RouteResolver.routeFor(prefs, nowEpochMillis = now)
+
+        // Request #2 failed fast (error committed, so lastCommittedSuccessSequence remained 0).
+        // Request #1 now succeeds for the same route -> must be allowed to commit and clear the error.
+        assertTrue(
+            CommitGate.shouldCommit(
+                fetchedRoute = fetchedRoute,
+                latestPrefs = prefs,
+                requestSequence = 1L,
+                lastCommittedSuccessSequence = 0L,
                 nowEpochMillis = now,
             ),
         )
@@ -111,7 +127,7 @@ class CommitGateTest {
                 fetchedRoute = scheduleOverrideRoute,
                 latestPrefs = prefs,
                 requestSequence = 2L,
-                lastCommittedSequence = 1L,
+                lastCommittedSuccessSequence = 1L,
                 nowEpochMillis = now,
             ),
         )
@@ -130,7 +146,7 @@ class CommitGateTest {
                 fetchedRoute = fetchedRoute,
                 latestPrefs = updatedPrefs,
                 requestSequence = 2L,
-                lastCommittedSequence = 1L,
+                lastCommittedSuccessSequence = 1L,
                 nowEpochMillis = now,
             ),
         )

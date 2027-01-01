@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
                     composable(ROUTE_LIVE_BOARD) {
                         val vm: LiveBoardViewModel = viewModel(
                             factory = LiveBoardViewModel.factory(
+                                appContext = applicationContext,
                                 preferencesRepository = container.preferencesRepository,
                                 commuteRepository = container.commuteRepository,
                             ),
@@ -68,11 +69,13 @@ class MainActivity : ComponentActivity() {
                         val prefs by vm.preferences.collectAsStateWithLifecycle()
                         val stationResults by vm.stationSearchResults.collectAsStateWithLifecycle()
                         val connectionTestState by vm.connectionTestState.collectAsStateWithLifecycle()
+                        val apiKeySaveError by vm.apiKeySaveError.collectAsStateWithLifecycle()
 
                         SettingsScreen(
                             prefs = prefs,
                             stationSearchResults = stationResults,
                             connectionTestState = connectionTestState,
+                            apiKeySaveError = apiKeySaveError,
                             onNavigateBack = { navController.popBackStack() },
                             onSearchStations = vm::searchStations,
                             onSelectHomeStation = vm::setHomeStation,

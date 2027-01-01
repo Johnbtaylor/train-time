@@ -50,6 +50,9 @@ class SettingsViewModel(
     private val _connectionTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
     val connectionTestState: StateFlow<ConnectionTestState> = _connectionTestState.asStateFlow()
 
+    private val _apiKeySaveError = MutableStateFlow<String?>(null)
+    val apiKeySaveError: StateFlow<String?> = _apiKeySaveError.asStateFlow()
+
     init {
         searchStations("")
     }
@@ -63,6 +66,7 @@ class SettingsViewModel(
     fun setHomeStation(station: Station) {
         viewModelScope.launch {
             if (preferencesRepository.setHomeStation(station)) {
+                WorkScheduler.cancelAutoSwapExpiryRefresh(appContext)
                 WorkScheduler.enqueueImmediateRefresh(appContext)
             }
         }
@@ -71,6 +75,7 @@ class SettingsViewModel(
     fun setWorkStation(station: Station) {
         viewModelScope.launch {
             if (preferencesRepository.setWorkStation(station)) {
+                WorkScheduler.cancelAutoSwapExpiryRefresh(appContext)
                 WorkScheduler.enqueueImmediateRefresh(appContext)
             }
         }
@@ -79,6 +84,7 @@ class SettingsViewModel(
     fun setDirectionMode(mode: DirectionMode) {
         viewModelScope.launch {
             preferencesRepository.setDirectionMode(mode)
+            WorkScheduler.cancelAutoSwapExpiryRefresh(appContext)
             WorkScheduler.enqueueImmediateRefresh(appContext)
         }
     }
@@ -98,7 +104,12 @@ class SettingsViewModel(
 
     fun saveApiKey(rawApiKey: String) {
         viewModelScope.launch {
-            preferencesRepository.setApiKeyOverride(rawApiKey)
+            val saved = preferencesRepository.setApiKeyOverride(rawApiKey)
+            _apiKeySaveError.value = if (saved) {
+                null
+            } else {
+                "Couldn't store the key securely on this device."
+            }
             _connectionTestState.value = ConnectionTestState.Idle
         }
     }

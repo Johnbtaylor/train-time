@@ -94,11 +94,20 @@ class DisruptionNotifier(
             .build()
 
         return postSafely(
-            tag = "check_failed:$scheduleId",
+            tag = checkFailedTag(scheduleId),
             id = CHECK_FAILED_NOTIFICATION_ID,
             notification = notification,
         )
     }
+
+    fun cancelCheckFailedNotification(scheduleId: String) {
+        NotificationManagerCompat.from(context).cancel(
+            checkFailedTag(scheduleId),
+            CHECK_FAILED_NOTIFICATION_ID,
+        )
+    }
+
+    private fun checkFailedTag(scheduleId: String): String = "check_failed:$scheduleId"
 
     private fun buildOpenAppPendingIntent(): PendingIntent {
         val openIntent = Intent(context, MainActivity::class.java).apply {

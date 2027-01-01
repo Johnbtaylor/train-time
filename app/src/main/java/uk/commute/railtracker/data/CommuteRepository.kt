@@ -31,17 +31,17 @@ class CommuteRepository(
 ) {
     private val commitMutex = Mutex()
     private val requestCounter = AtomicLong(0L)
-    private var lastCommittedSequence = 0L
+    private var lastCommittedSuccessSequence = 0L
 
     /**
      * Resolves route, fetches departures, and conditionally updates the shared cached board
      * and Glance widget.
      *
-     * To prevent stale or mismatched-route overwrites (H2 / H5 / N6):
+     * To prevent stale or mismatched-route overwrites (H2 / H5 / N6 / N4):
      * - Network I/O runs without holding a lock so newer UI swaps are never blocked.
      * - Before persisting, [commitMutex] serializes a fresh prefs read and delegates to
-     *   [CommitGate.shouldCommit], discarding writes whose route no longer matches the user's
-     *   active route or that were superseded by a newer committed sequence.
+     *   [CommitGate.shouldCommit], comparing against [lastCommittedSuccessSequence] so an older
+     *   success can clear a newer error while an older error cannot overwrite a newer success.
      */
     suspend fun refreshLiveBoard(
         modeOverride: DirectionMode? = null,
@@ -74,16 +74,20 @@ class CommuteRepository(
                 fetchedRoute = route,
                 latestPrefs = latestPrefs,
                 requestSequence = requestSequence,
-                lastCommittedSequence = lastCommittedSequence,
+                lastCommittedSuccessSequence = lastCommittedSuccessSequence,
                 nowEpochMillis = clockMillis(),
             )
 
             if (shouldCommit) {
                 when (result) {
-                    is ApiResult.Success -> preferencesRepository.saveCachedBoard(result.data)
-                    is ApiResult.Error -> preferencesRepository.saveLastError(result.message)
+                    is ApiResult.Success -> {
+                        preferencesRepository.saveCachedBoard(result.data)
+                        lastCommittedSuccessSequence = requestSequence
+                    }
+                    is ApiResult.Error -> {
+                        preferencesRepository.saveLastError(result.message)
+                    }
                 }
-                lastCommittedSequence = requestSequence
                 true
             } else {
                 false

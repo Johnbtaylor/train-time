@@ -19,6 +19,7 @@ import uk.commute.railtracker.domain.logic.HaversineCalculator
 import uk.commute.railtracker.domain.logic.RouteResolver
 import uk.commute.railtracker.domain.model.ActiveRoute
 import uk.commute.railtracker.domain.model.DirectionMode
+import uk.commute.railtracker.work.WorkScheduler
 
 class DirectionResolver(
     private val context: Context,
@@ -28,15 +29,10 @@ class DirectionResolver(
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) {
     fun hasLocationPermission(): Boolean {
-        val coarse = ContextCompat.checkSelfPermission(
+        return ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.ACCESS_COARSE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
-        val fine = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
-        return coarse || fine
     }
 
     /**
@@ -48,8 +44,8 @@ class DirectionResolver(
      *    falling back to lastLocation.
      * 2. Computes Haversine distance to Home vs Work; closer station becomes Origin.
      * 3. Caches the resolved direction in DataStore so widget/UI never blanks out if location is unavailable.
-     * 4. Clears any temporary auto-swap overlay if the fresh GPS fix flips the base direction,
-     *    otherwise delegates route mapping and expiry evaluation to [RouteResolver.routeFor].
+     * 4. Clears any temporary auto-swap overlay (and cancels its expiry worker) if the fresh location fix
+     *    flips the base direction, otherwise delegates route mapping and expiry evaluation to [RouteResolver.routeFor].
      */
     suspend fun resolveRoute(
         prefs: UserPreferences,
@@ -91,6 +87,9 @@ class DirectionResolver(
             direction = locationDirection,
             clearAutoSwap = baseDirectionChanged,
         )
+        if (baseDirectionChanged) {
+            WorkScheduler.cancelAutoSwapExpiryRefresh(context)
+        }
 
         val effectivePrefs = if (baseDirectionChanged) {
             prefs.copy(

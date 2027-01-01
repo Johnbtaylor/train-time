@@ -22,10 +22,6 @@ object PermissionHelper {
             context,
             Manifest.permission.ACCESS_COARSE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
-        val fine = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
 
         val background = ContextCompat.checkSelfPermission(
             context,
@@ -41,7 +37,7 @@ object PermissionHelper {
         val exactAlarms = alarmManager?.canScheduleExactAlarms() == true
 
         return PermissionStatusSummary(
-            locationGranted = coarse || fine,
+            locationGranted = coarse,
             backgroundLocationGranted = background,
             notificationsGranted = notifications,
             exactAlarmsGranted = exactAlarms,

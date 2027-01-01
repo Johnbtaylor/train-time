@@ -1,14 +1,19 @@
 package uk.commute.railtracker.ui.liveboard
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -19,12 +24,14 @@ import uk.commute.railtracker.data.CommuteRepository
 import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.preferences.PreferencesRepository
 import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.logic.AutoSwapExpiry
 import uk.commute.railtracker.domain.logic.BoardFreshness
 import uk.commute.railtracker.domain.logic.RouteResolver
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.DirectionSource
 import uk.commute.railtracker.domain.model.LiveBoardData
 import uk.commute.railtracker.domain.model.Station
+import uk.commute.railtracker.work.WorkScheduler
 import java.util.concurrent.atomic.AtomicLong
 
 data class LiveBoardUiState(
@@ -47,12 +54,14 @@ internal data class TransientState(
 )
 
 class LiveBoardViewModel(
+    private val appContext: Context,
     private val preferencesRepository: PreferencesRepository,
     private val commuteRepository: CommuteRepository,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
     private val transientState = MutableStateFlow(TransientState())
+    private val expiryTick = MutableStateFlow(0L)
     private val swapMutex = Mutex()
     private var refreshJob: Job? = null
     private val refreshToken = AtomicLong(0L)
@@ -60,13 +69,32 @@ class LiveBoardViewModel(
     val uiState: StateFlow<LiveBoardUiState> = combine(
         preferencesRepository.preferencesFlow,
         transientState,
-    ) { prefs, transient ->
+        expiryTick,
+    ) { prefs, transient, _ ->
         buildUiState(prefs, transient)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = LiveBoardUiState(),
     )
+
+    init {
+        // N2: Recompute route and refresh automatically when an active auto-swap expires while app is open.
+        viewModelScope.launch {
+            preferencesRepository.preferencesFlow
+                .map { it.autoSwapUntilEpochMillis }
+                .distinctUntilChanged()
+                .collectLatest { until ->
+                    val delayMs = AutoSwapExpiry.delayUntilExpiryMillis(until, clockMillis())
+                        ?: return@collectLatest
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                        expiryTick.update { it + 1L }
+                        refresh()
+                    }
+                }
+        }
+    }
 
     /**
      * Triggered when the Live Board screen starts (initial launch, returning from recents,
@@ -92,16 +120,18 @@ class LiveBoardViewModel(
     /**
      * Separates the non-idempotent state mutation from the cancellable network fetch (N1).
      * Any in-flight fetch is cancelled immediately, the direction toggle is serialized and
-     * guaranteed to complete, and only then is a fresh cancellable fetch launched.
+     * guaranteed to complete, the expiry refresh worker is synced (N2), and only then is
+     * a fresh cancellable fetch launched.
      */
     fun swapDirection() {
         refreshJob?.cancel()
         viewModelScope.launch {
-            swapMutex.withLock {
+            val newAutoSwapUntil = swapMutex.withLock {
                 withContext(NonCancellable) {
                     preferencesRepository.toggleSwapDirection()
                 }
             }
+            WorkScheduler.syncAutoSwapExpiryRefresh(appContext, newAutoSwapUntil, clockMillis())
             launchExclusiveRefresh()
         }
     }
@@ -188,12 +218,13 @@ class LiveBoardViewModel(
 
     companion object {
         fun factory(
+            appContext: Context,
             preferencesRepository: PreferencesRepository,
             commuteRepository: CommuteRepository,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return LiveBoardViewModel(preferencesRepository, commuteRepository) as T
+                return LiveBoardViewModel(appContext, preferencesRepository, commuteRepository) as T
             }
         }
     }

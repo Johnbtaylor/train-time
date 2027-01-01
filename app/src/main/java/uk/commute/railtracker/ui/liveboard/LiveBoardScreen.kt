@@ -606,7 +606,7 @@ private fun MissingApiKeyCard(onOpenSettings: () -> Unit) {
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
             Text(
-                text = "Enter your Darwin LDBWS consumer key in Settings (or set RDM_API_KEY in local.properties) to load live UK departures.",
+                text = "Enter your Rail Data Marketplace (Darwin LDBWS) consumer key in Settings to load live UK departures.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )

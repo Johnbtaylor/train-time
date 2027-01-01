@@ -19,6 +19,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import uk.commute.railtracker.BuildConfig
+import uk.commute.railtracker.domain.logic.ApiKeyCodec
+import uk.commute.railtracker.domain.logic.DecodedApiKey
+import uk.commute.railtracker.domain.logic.LegacyMigrationAction
 import uk.commute.railtracker.domain.logic.StationSelectionValidator
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.LiveBoardData
@@ -49,6 +52,7 @@ data class UserPreferences(
     val lastResolvedDirection: ResolvedDirection = ResolvedDirection.HOME_TO_WORK,
     val autoSwapUntilEpochMillis: Long? = null,
     val apiKeyOverride: String = "",
+    val storedKeyUnreadable: Boolean = false,
     val defaultDelayThresholdMinutes: Int = NotificationSchedule.DEFAULT_DELAY_THRESHOLD_MINUTES,
     val periodicWidgetRefreshEnabled: Boolean = true,
     val schedules: List<NotificationSchedule> = NotificationSchedule.defaultSchedules(),
@@ -70,6 +74,7 @@ data class UserPreferences(
 class PreferencesRepository(
     private val context: Context,
     private val json: Json,
+    private val keyCipher: KeyCipher = AndroidKeystoreKeyCipher,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) {
     private val dataStore: DataStore<Preferences> = context.railTrackerDataStore
@@ -96,7 +101,14 @@ class PreferencesRepository(
             } ?: ResolvedDirection.HOME_TO_WORK
 
             val autoSwapUntil = prefs[KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS]
-            val decryptedKey = ApiKeyCrypto.decrypt(prefs[KEY_API_KEY_OVERRIDE]).orEmpty()
+
+            val decodedKey = ApiKeyCodec.decode(prefs[KEY_API_KEY_OVERRIDE], keyCipher)
+            val apiKeyOverride = when (decodedKey) {
+                is DecodedApiKey.Available -> decodedKey.key
+                DecodedApiKey.Empty, DecodedApiKey.Unreadable -> ""
+            }
+            val storedKeyUnreadable = decodedKey is DecodedApiKey.Unreadable
+
             val threshold = (prefs[KEY_DEFAULT_DELAY_THRESHOLD] ?: NotificationSchedule.DEFAULT_DELAY_THRESHOLD_MINUTES)
                 .coerceIn(1, 60)
             val periodicRefresh = prefs[KEY_PERIODIC_REFRESH_ENABLED] ?: true
@@ -112,7 +124,8 @@ class PreferencesRepository(
                 directionMode = mode,
                 lastResolvedDirection = lastDir,
                 autoSwapUntilEpochMillis = autoSwapUntil,
-                apiKeyOverride = decryptedKey,
+                apiKeyOverride = apiKeyOverride,
+                storedKeyUnreadable = storedKeyUnreadable,
                 defaultDelayThresholdMinutes = threshold,
                 periodicWidgetRefreshEnabled = periodicRefresh,
                 schedules = schedules,
@@ -122,6 +135,24 @@ class PreferencesRepository(
         }
 
     suspend fun currentPreferences(): UserPreferences = preferencesFlow.first()
+
+    /**
+     * One-time startup migration for any legacy unprefixed plaintext API key (M2).
+     * Re-encrypts via [keyCipher] if possible; otherwise leaves unaccepted on normal reads.
+     */
+    suspend fun migrateLegacyApiKeyIfNeeded() {
+        dataStore.edit { prefs ->
+            when (val action = ApiKeyCodec.planLegacyMigration(prefs[KEY_API_KEY_OVERRIDE], keyCipher)) {
+                is LegacyMigrationAction.ReplaceWithEncrypted -> {
+                    prefs[KEY_API_KEY_OVERRIDE] = action.encryptedValue
+                }
+                LegacyMigrationAction.Failed -> {
+                    Log.w(TAG, "Failed to migrate legacy plaintext API key to Keystore encryption")
+                }
+                LegacyMigrationAction.NoOp -> Unit
+            }
+        }
+    }
 
     /**
      * Persists a new Home station if it differs from the current Work station (M6).
@@ -194,10 +225,12 @@ class PreferencesRepository(
      * One-tap Swap action:
      * - In AUTO_LOCATION mode, toggles a temporary swap overlay that expires after [AUTO_SWAP_DURATION_MS] (60 min).
      * - In manual mode, permanently switches between HOME_TO_WORK and WORK_TO_HOME.
-     * Also clears [KEY_LAST_ERROR] from the previous route (N3).
+     * Clears [KEY_LAST_ERROR] from the previous route (N3) and returns the new auto-swap expiry timestamp
+     * (or null when inactive / manual mode) so callers can sync expiry refresh work (N2).
      */
-    suspend fun toggleSwapDirection() {
+    suspend fun toggleSwapDirection(): Long? {
         val now = clockMillis()
+        var resultingAutoSwapUntil: Long? = null
         dataStore.edit { prefs ->
             val mode = prefs[KEY_DIRECTION_MODE]?.let {
                 runCatching { DirectionMode.valueOf(it) }.getOrNull()
@@ -212,33 +245,48 @@ class PreferencesRepository(
                     val currentlyActive = currentUntil != null && now < currentUntil
                     if (currentlyActive) {
                         prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
+                        resultingAutoSwapUntil = null
                     } else {
-                        prefs[KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS] = now + AUTO_SWAP_DURATION_MS
+                        val until = now + AUTO_SWAP_DURATION_MS
+                        prefs[KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS] = until
+                        resultingAutoSwapUntil = until
                     }
                 }
                 DirectionMode.HOME_TO_WORK -> {
                     prefs[KEY_DIRECTION_MODE] = DirectionMode.WORK_TO_HOME.name
                     prefs[KEY_LAST_RESOLVED_DIRECTION] = ResolvedDirection.WORK_TO_HOME.name
                     prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
+                    resultingAutoSwapUntil = null
                 }
                 DirectionMode.WORK_TO_HOME -> {
                     prefs[KEY_DIRECTION_MODE] = DirectionMode.HOME_TO_WORK.name
                     prefs[KEY_LAST_RESOLVED_DIRECTION] = ResolvedDirection.HOME_TO_WORK.name
                     prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
+                    resultingAutoSwapUntil = null
                 }
             }
         }
+        return resultingAutoSwapUntil
     }
 
-    suspend fun setApiKeyOverride(rawApiKey: String) {
-        val trimmed = rawApiKey.trim()
+    /**
+     * Encrypts and stores [rawApiKey] via [keyCipher], or clears the key when blank (M2).
+     * Never falls back to plaintext: returns false without modifying DataStore if encryption fails.
+     */
+    suspend fun setApiKeyOverride(rawApiKey: String): Boolean {
+        val encodedResult = ApiKeyCodec.encode(rawApiKey, keyCipher)
+        val encoded = encodedResult.getOrElse { ex ->
+            Log.w(TAG, "Refusing to store API key: encryption failed", ex)
+            return false
+        }
         dataStore.edit { prefs ->
-            if (trimmed.isEmpty()) {
+            if (encoded == null) {
                 prefs.remove(KEY_API_KEY_OVERRIDE)
             } else {
-                prefs[KEY_API_KEY_OVERRIDE] = ApiKeyCrypto.encrypt(trimmed)
+                prefs[KEY_API_KEY_OVERRIDE] = encoded
             }
         }
+        return true
     }
 
     suspend fun setDefaultDelayThreshold(minutes: Int) {

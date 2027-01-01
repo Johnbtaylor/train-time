@@ -9,46 +9,41 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+interface KeyCipher {
+    fun encrypt(plainText: String): Result<String>
+    fun decrypt(cipherText: String): Result<String>
+}
+
 /**
- * Encrypts and decrypts the user's RDM API key using an Android Keystore AES-256-GCM key
- * before storing it in Preferences DataStore.
+ * Encrypts and decrypts secrets using an Android Keystore AES-256-GCM key.
+ * Never falls back to plaintext on Keystore failure (M2).
  */
-object ApiKeyCrypto {
+object AndroidKeystoreKeyCipher : KeyCipher {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "uk_commute_rail_rdm_api_key_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_BITS = 128
     private const val IV_LENGTH_BYTES = 12
-    private const val PREFIX_ENC = "enc_v1:"
 
-    fun encrypt(plainText: String): String {
-        if (plainText.isEmpty()) return ""
-        return runCatching {
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-            val iv = cipher.iv
-            val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-            val combined = ByteArray(iv.size + cipherBytes.size)
-            System.arraycopy(iv, 0, combined, 0, iv.size)
-            System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
-            PREFIX_ENC + Base64.encodeToString(combined, Base64.NO_WRAP)
-        }.getOrElse {
-            plainText
-        }
+    override fun encrypt(plainText: String): Result<String> = runCatching {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val iv = cipher.iv
+        val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + cipherBytes.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(cipherBytes, 0, combined, iv.size, cipherBytes.size)
+        Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
-    fun decrypt(storedValue: String?): String? {
-        if (storedValue.isNullOrEmpty()) return null
-        if (!storedValue.startsWith(PREFIX_ENC)) return storedValue
-        return runCatching {
-            val payload = Base64.decode(storedValue.removePrefix(PREFIX_ENC), Base64.NO_WRAP)
-            if (payload.size <= IV_LENGTH_BYTES) return null
-            val iv = payload.copyOfRange(0, IV_LENGTH_BYTES)
-            val cipherBytes = payload.copyOfRange(IV_LENGTH_BYTES, payload.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-            String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
-        }.getOrNull()
+    override fun decrypt(cipherText: String): Result<String> = runCatching {
+        val payload = Base64.decode(cipherText, Base64.NO_WRAP)
+        require(payload.size > IV_LENGTH_BYTES) { "Encrypted payload too short" }
+        val iv = payload.copyOfRange(0, IV_LENGTH_BYTES)
+        val cipherBytes = payload.copyOfRange(IV_LENGTH_BYTES, payload.size)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
     }
 
     private fun getOrCreateSecretKey(): SecretKey {

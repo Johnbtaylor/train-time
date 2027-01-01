@@ -30,11 +30,14 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "RDM_API_KEY", "\"$rdmApiKey\"")
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "RDM_API_KEY", "\"$rdmApiKey\"")
+        }
         release {
+            buildConfigField("String", "RDM_API_KEY", "\"\"")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
