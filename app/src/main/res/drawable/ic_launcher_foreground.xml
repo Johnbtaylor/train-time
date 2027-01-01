@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized train front icon -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,30 C34,24.5 39,21 54,21 C69,21 74,24.5 74,30 L74,66 C74,71.5 69.5,76 64,76 L70,84 L62,84 L57,76 L51,76 L46,84 L38,84 L44,76 C38.5,76 34,71.5 34,66 Z" />
+    <path
+        android:fillColor="#0F2D4A"
+        android:pathData="M40,34 L68,34 L68,52 L40,52 Z" />
+    <path
+        android:fillColor="#22C55E"
+        android:pathData="M42,63 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M66,63 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+</vector>

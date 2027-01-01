@@ -1,0 +1,292 @@
+package uk.commute.railtracker.widget
+
+import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.glance.ColorFilter
+import androidx.glance.GlanceId
+import androidx.glance.GlanceModifier
+import androidx.glance.GlanceTheme
+import androidx.glance.Image
+import androidx.glance.ImageProvider
+import androidx.glance.action.actionStartActivity
+import androidx.glance.action.clickable
+import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.actionRunCallback
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.provideContent
+import androidx.glance.background
+import androidx.glance.color.ColorProvider
+import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
+import androidx.glance.layout.Column
+import androidx.glance.layout.Row
+import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
+import androidx.glance.layout.padding
+import androidx.glance.layout.size
+import androidx.glance.layout.width
+import androidx.glance.text.FontWeight
+import androidx.glance.text.Text
+import androidx.glance.text.TextStyle
+import uk.commute.railtracker.MainActivity
+import uk.commute.railtracker.R
+import uk.commute.railtracker.RailTrackerApplication
+import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.model.ResolvedDirection
+import uk.commute.railtracker.domain.model.TrainService
+import uk.commute.railtracker.domain.model.TrainStatus
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+class RailTrackerWidget : GlanceAppWidget() {
+
+    override val sizeMode: SizeMode = SizeMode.Exact
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val app = context.applicationContext as RailTrackerApplication
+        val initialPrefs = app.container.preferencesRepository.currentPreferences()
+
+        provideContent {
+            val prefs by app.container.preferencesRepository.preferencesFlow
+                .collectAsState(initial = initialPrefs)
+
+            GlanceTheme {
+                WidgetContent(prefs = prefs)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WidgetContent(prefs: UserPreferences) {
+    val board = prefs.cachedBoard
+    val fallbackOrigin = if (prefs.lastResolvedDirection == ResolvedDirection.HOME_TO_WORK) {
+        prefs.homeStation.crs
+    } else {
+        prefs.workStation.crs
+    }
+    val fallbackDest = if (prefs.lastResolvedDirection == ResolvedDirection.HOME_TO_WORK) {
+        prefs.workStation.crs
+    } else {
+        prefs.homeStation.crs
+    }
+
+    val routeLabel = if (board != null) {
+        "${board.originCrs} → ${board.destinationCrs}"
+    } else {
+        "$fallbackOrigin → $fallbackDest"
+    }
+
+    val updatedText = if (board != null) {
+        val formatted = TIME_FORMATTER.format(
+            Instant.ofEpochMilli(board.updatedEpochMillis).atZone(ZoneId.systemDefault()),
+        )
+        "Updated $formatted"
+    } else {
+        "Tap refresh to load"
+    }
+
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(GlanceTheme.colors.widgetBackground)
+            .cornerRadius(16.dp)
+            .clickable(actionStartActivity<MainActivity>())
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        // Header: Route + Swap + Refresh
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = routeLabel,
+                style = TextStyle(
+                    color = GlanceTheme.colors.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                maxLines = 1,
+            )
+
+            Spacer(modifier = GlanceModifier.defaultWeight())
+
+            Box(
+                modifier = GlanceModifier
+                    .size(30.dp)
+                    .cornerRadius(15.dp)
+                    .background(GlanceTheme.colors.secondaryContainer)
+                    .clickable(actionRunCallback<SwapDirectionWidgetAction>()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    provider = ImageProvider(R.drawable.ic_swap_horiz),
+                    contentDescription = "Swap direction",
+                    modifier = GlanceModifier.size(18.dp),
+                    colorFilter = ColorFilter.tint(GlanceTheme.colors.onSecondaryContainer),
+                )
+            }
+
+            Spacer(modifier = GlanceModifier.width(6.dp))
+
+            Box(
+                modifier = GlanceModifier
+                    .size(30.dp)
+                    .cornerRadius(15.dp)
+                    .background(GlanceTheme.colors.primaryContainer)
+                    .clickable(actionRunCallback<RefreshWidgetAction>()),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    provider = ImageProvider(R.drawable.ic_refresh),
+                    contentDescription = "Refresh departures",
+                    modifier = GlanceModifier.size(18.dp),
+                    colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer),
+                )
+            }
+        }
+
+        Spacer(modifier = GlanceModifier.height(6.dp))
+
+        // Compact 3-row train list
+        val trains = board?.trains.orEmpty().take(3)
+        if (trains.isNotEmpty()) {
+            Column(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
+                trains.forEachIndexed { index, train ->
+                    TrainWidgetRow(train = train)
+                    if (index < trains.lastIndex) {
+                        Spacer(modifier = GlanceModifier.height(4.dp))
+                    }
+                }
+            }
+        } else {
+            Box(
+                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                val emptyText = when {
+                    prefs.effectiveApiKey.isBlank() -> "Add API key in Settings"
+                    !prefs.lastError.isNullOrBlank() -> prefs.lastError
+                    board != null -> "No upcoming trains found"
+                    else -> "Tap refresh for live trains"
+                }
+                Text(
+                    text = emptyText,
+                    style = TextStyle(
+                        color = GlanceTheme.colors.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    ),
+                    maxLines = 2,
+                )
+            }
+        }
+
+        Spacer(modifier = GlanceModifier.height(4.dp))
+
+        // Footer timestamp
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = updatedText,
+                style = TextStyle(
+                    color = GlanceTheme.colors.onSurfaceVariant,
+                    fontSize = 11.sp,
+                ),
+                maxLines = 1,
+            )
+            if (board != null) {
+                Spacer(modifier = GlanceModifier.defaultWeight())
+                Text(
+                    text = board.directionSource.badgeLabel(),
+                    style = TextStyle(
+                        color = GlanceTheme.colors.onSurfaceVariant,
+                        fontSize = 10.sp,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrainWidgetRow(train: TrainService) {
+    val statusColor = when (train.status) {
+        TrainStatus.ON_TIME -> ColorProvider(day = Color(0xFF15803D), night = Color(0xFF4ADE80))
+        TrainStatus.DELAYED -> ColorProvider(day = Color(0xFFB45309), night = Color(0xFFFBBF24))
+        TrainStatus.CANCELLED -> ColorProvider(day = Color(0xFFB91C1C), night = Color(0xFFF87171))
+    }
+
+    val statusText = when (train.status) {
+        TrainStatus.ON_TIME -> "On time"
+        TrainStatus.CANCELLED -> "Cancelled"
+        TrainStatus.DELAYED -> {
+            if (train.etd.equals("Delayed", ignoreCase = true)) {
+                "Delayed"
+            } else if (train.delayMinutes != null && train.delayMinutes > 0) {
+                "${train.etd} (+${train.delayMinutes}m)"
+            } else {
+                train.etd
+            }
+        }
+    }
+
+    Row(
+        modifier = GlanceModifier
+            .fillMaxWidth()
+            .background(GlanceTheme.colors.surfaceVariant)
+            .cornerRadius(8.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = train.std,
+            style = TextStyle(
+                color = GlanceTheme.colors.onSurface,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            ),
+            modifier = GlanceModifier.width(44.dp),
+            maxLines = 1,
+        )
+
+        Text(
+            text = statusText,
+            style = TextStyle(
+                color = statusColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            modifier = GlanceModifier.defaultWeight(),
+            maxLines = 1,
+        )
+
+        val platformText = if (train.platform.equals("TBC", ignoreCase = true)) {
+            "TBC"
+        } else {
+            "Plat ${train.platform}"
+        }
+        Text(
+            text = platformText,
+            style = TextStyle(
+                color = GlanceTheme.colors.onSurfaceVariant,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")

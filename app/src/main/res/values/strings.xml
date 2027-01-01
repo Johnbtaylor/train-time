@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">UK Rail Commute</string>
+    <string name="widget_description">Next 3 live UK trains between your Home and Work stations with auto-direction.</string>
+    <string name="nre_attribution">Powered by National Rail Enquiries</string>
+</resources>
