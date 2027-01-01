@@ -44,15 +44,7 @@ class ScheduledCheckWorker(
                 }
                 Result.success()
             }
-            is ApiResult.Error -> {
-                if (result.isMissingApiKey || result.httpCode in listOf(401, 403, 404)) {
-                    Result.success()
-                } else if (runAttemptCount < 2) {
-                    Result.retry()
-                } else {
-                    Result.success()
-                }
-            }
+            is ApiResult.Error -> result.toWorkResult(runAttemptCount)
         }
     }
 

@@ -17,16 +17,8 @@ object WorkScheduler {
     private const val IMMEDIATE_WIDGET_REFRESH_WORK = "immediate_widget_refresh"
     private const val SCHEDULED_CHECK_WORK_PREFIX = "scheduled_check_"
 
-    fun enqueueImmediateRefresh(
-        context: Context,
-        swapFirst: Boolean = false,
-    ) {
-        val inputData = Data.Builder()
-            .putBoolean(TrainRefreshWorker.KEY_SWAP_FIRST, swapFirst)
-            .build()
-
+    fun enqueueImmediateRefresh(context: Context) {
         val request = OneTimeWorkRequestBuilder<TrainRefreshWorker>()
-            .setInputData(inputData)
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setConstraints(
                 Constraints.Builder()

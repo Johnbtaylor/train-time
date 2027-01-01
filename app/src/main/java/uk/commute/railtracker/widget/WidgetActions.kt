@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.updateAll
+import uk.commute.railtracker.RailTrackerApplication
 import uk.commute.railtracker.work.WorkScheduler
 
 class RefreshWidgetAction : ActionCallback {
@@ -12,7 +14,7 @@ class RefreshWidgetAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        WorkScheduler.enqueueImmediateRefresh(context, swapFirst = false)
+        WorkScheduler.enqueueImmediateRefresh(context)
     }
 }
 
@@ -22,6 +24,13 @@ class SwapDirectionWidgetAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        WorkScheduler.enqueueImmediateRefresh(context, swapFirst = true)
+        // Perform the non-idempotent toggle once outside WorkManager retries (H1),
+        // redraw immediately so the widget header flips, then enqueue a plain refresh.
+        val app = context.applicationContext as? RailTrackerApplication
+        if (app != null) {
+            app.container.preferencesRepository.toggleSwapDirection()
+            runCatching { RailTrackerWidget().updateAll(context) }
+        }
+        WorkScheduler.enqueueImmediateRefresh(context)
     }
 }

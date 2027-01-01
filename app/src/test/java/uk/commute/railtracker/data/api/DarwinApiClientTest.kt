@@ -1,5 +1,9 @@
 package uk.commute.railtracker.data.api
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -9,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import uk.commute.railtracker.domain.model.TrainStatus
+import java.util.concurrent.TimeUnit
 
 class DarwinApiClientTest {
 
@@ -174,5 +179,40 @@ class DarwinApiClientTest {
         )
         assertTrue(result is ApiResult.Error)
         assertEquals(401, (result as ApiResult.Error).httpCode)
+    }
+
+    @Test
+    fun `cancelling coroutine aborts in-flight HTTP call and propagates CancellationException`() = runTest {
+        val requestStarted = java.util.concurrent.CountDownLatch(1)
+        val releaseServer = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                requestStarted.countDown()
+                releaseServer.await(5, TimeUnit.SECONDS)
+                return MockResponse().setResponseCode(200).setBody("{}")
+            }
+        }
+
+        var caughtCancellation = false
+        val job = CoroutineScope(Dispatchers.IO).launch {
+            try {
+                client.fetchDepartures(
+                    originCrs = "KGL",
+                    destinationCrs = "EUS",
+                    apiKey = "valid-key",
+                )
+            } catch (_: CancellationException) {
+                caughtCancellation = true
+            }
+        }
+
+        try {
+            assertTrue("Expected request to reach server", requestStarted.await(5, TimeUnit.SECONDS))
+            job.cancel()
+            job.join()
+            assertTrue("Expected CancellationException to propagate", caughtCancellation)
+        } finally {
+            releaseServer.countDown()
+        }
     }
 }

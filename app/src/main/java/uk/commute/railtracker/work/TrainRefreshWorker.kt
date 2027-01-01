@@ -13,32 +13,15 @@ class TrainRefreshWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? RailTrackerApplication ?: return Result.failure()
-        val swapFirst = inputData.getBoolean(KEY_SWAP_FIRST, false)
 
-        val result = if (swapFirst) {
-            app.container.commuteRepository.swapDirectionAndRefresh()
-        } else {
-            app.container.commuteRepository.refreshLiveBoard(
-                respectAutoSwap = true,
-                updateWidget = true,
-            )
-        }
+        val result = app.container.commuteRepository.refreshLiveBoard(
+            respectAutoSwap = true,
+            updateWidget = true,
+        )
 
         return when (result) {
             is ApiResult.Success -> Result.success()
-            is ApiResult.Error -> {
-                if (result.isMissingApiKey || result.httpCode in listOf(401, 403, 404)) {
-                    Result.success()
-                } else if (runAttemptCount < 2) {
-                    Result.retry()
-                } else {
-                    Result.success()
-                }
-            }
+            is ApiResult.Error -> result.toWorkResult(runAttemptCount)
         }
-    }
-
-    companion object {
-        const val KEY_SWAP_FIRST = "swap_first"
     }
 }

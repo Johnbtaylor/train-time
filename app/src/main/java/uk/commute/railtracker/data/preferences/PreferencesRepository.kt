@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -29,7 +30,7 @@ data class UserPreferences(
     val workStation: Station = Station.DEFAULT_WORK,
     val directionMode: DirectionMode = DirectionMode.AUTO_LOCATION,
     val lastResolvedDirection: ResolvedDirection = ResolvedDirection.HOME_TO_WORK,
-    val autoSwapFlipped: Boolean = false,
+    val autoSwapUntilEpochMillis: Long? = null,
     val apiKeyOverride: String = "",
     val defaultDelayThresholdMinutes: Int = NotificationSchedule.DEFAULT_DELAY_THRESHOLD_MINUTES,
     val periodicWidgetRefreshEnabled: Boolean = true,
@@ -42,11 +43,17 @@ data class UserPreferences(
 
     val hasBuildConfigKey: Boolean
         get() = BuildConfig.RDM_API_KEY.isNotBlank()
+
+    fun isAutoSwapActive(nowEpochMillis: Long): Boolean {
+        val until = autoSwapUntilEpochMillis ?: return false
+        return nowEpochMillis < until
+    }
 }
 
 class PreferencesRepository(
     private val context: Context,
     private val json: Json,
+    private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) {
     private val dataStore: DataStore<Preferences> = context.railTrackerDataStore
 
@@ -67,7 +74,7 @@ class PreferencesRepository(
             runCatching { ResolvedDirection.valueOf(it) }.getOrNull()
         } ?: ResolvedDirection.HOME_TO_WORK
 
-        val autoFlipped = prefs[KEY_AUTO_SWAP_FLIPPED] ?: false
+        val autoSwapUntil = prefs[KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS]
         val decryptedKey = ApiKeyCrypto.decrypt(prefs[KEY_API_KEY_OVERRIDE]).orEmpty()
         val threshold = (prefs[KEY_DEFAULT_DELAY_THRESHOLD] ?: NotificationSchedule.DEFAULT_DELAY_THRESHOLD_MINUTES)
             .coerceIn(1, 60)
@@ -86,7 +93,7 @@ class PreferencesRepository(
             workStation = work,
             directionMode = mode,
             lastResolvedDirection = lastDir,
-            autoSwapFlipped = autoFlipped,
+            autoSwapUntilEpochMillis = autoSwapUntil,
             apiKeyOverride = decryptedKey,
             defaultDelayThresholdMinutes = threshold,
             periodicWidgetRefreshEnabled = periodicRefresh,
@@ -101,21 +108,24 @@ class PreferencesRepository(
     suspend fun setHomeStation(station: Station) {
         dataStore.edit { prefs ->
             prefs[KEY_HOME_STATION] = json.encodeToString(station)
-            prefs[KEY_AUTO_SWAP_FLIPPED] = false
+            prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
+            prefs.remove(LEGACY_KEY_AUTO_SWAP_FLIPPED)
         }
     }
 
     suspend fun setWorkStation(station: Station) {
         dataStore.edit { prefs ->
             prefs[KEY_WORK_STATION] = json.encodeToString(station)
-            prefs[KEY_AUTO_SWAP_FLIPPED] = false
+            prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
+            prefs.remove(LEGACY_KEY_AUTO_SWAP_FLIPPED)
         }
     }
 
     suspend fun setDirectionMode(mode: DirectionMode) {
         dataStore.edit { prefs ->
             prefs[KEY_DIRECTION_MODE] = mode.name
-            prefs[KEY_AUTO_SWAP_FLIPPED] = false
+            prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
+            prefs.remove(LEGACY_KEY_AUTO_SWAP_FLIPPED)
             if (mode == DirectionMode.HOME_TO_WORK) {
                 prefs[KEY_LAST_RESOLVED_DIRECTION] = ResolvedDirection.HOME_TO_WORK.name
             } else if (mode == DirectionMode.WORK_TO_HOME) {
@@ -124,35 +134,52 @@ class PreferencesRepository(
         }
     }
 
-    suspend fun setLastResolvedDirection(direction: ResolvedDirection) {
+    suspend fun setLastResolvedDirection(
+        direction: ResolvedDirection,
+        clearAutoSwap: Boolean = false,
+    ) {
         dataStore.edit { prefs ->
             prefs[KEY_LAST_RESOLVED_DIRECTION] = direction.name
+            if (clearAutoSwap) {
+                prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
+                prefs.remove(LEGACY_KEY_AUTO_SWAP_FLIPPED)
+            }
         }
     }
 
     /**
      * One-tap Swap action:
-     * - In AUTO_LOCATION mode, toggles the temporary swap flag.
-     * - In manual mode, switches between HOME_TO_WORK and WORK_TO_HOME.
+     * - In AUTO_LOCATION mode, toggles a temporary swap overlay that expires after [AUTO_SWAP_DURATION_MS] (60 min).
+     * - In manual mode, permanently switches between HOME_TO_WORK and WORK_TO_HOME.
      */
     suspend fun toggleSwapDirection() {
+        val now = clockMillis()
         dataStore.edit { prefs ->
             val mode = prefs[KEY_DIRECTION_MODE]?.let {
                 runCatching { DirectionMode.valueOf(it) }.getOrNull()
             } ?: DirectionMode.AUTO_LOCATION
 
+            prefs.remove(LEGACY_KEY_AUTO_SWAP_FLIPPED)
+
             when (mode) {
                 DirectionMode.AUTO_LOCATION -> {
-                    val currentFlipped = prefs[KEY_AUTO_SWAP_FLIPPED] ?: false
-                    prefs[KEY_AUTO_SWAP_FLIPPED] = !currentFlipped
+                    val currentUntil = prefs[KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS]
+                    val currentlyActive = currentUntil != null && now < currentUntil
+                    if (currentlyActive) {
+                        prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
+                    } else {
+                        prefs[KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS] = now + AUTO_SWAP_DURATION_MS
+                    }
                 }
                 DirectionMode.HOME_TO_WORK -> {
                     prefs[KEY_DIRECTION_MODE] = DirectionMode.WORK_TO_HOME.name
                     prefs[KEY_LAST_RESOLVED_DIRECTION] = ResolvedDirection.WORK_TO_HOME.name
+                    prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
                 }
                 DirectionMode.WORK_TO_HOME -> {
                     prefs[KEY_DIRECTION_MODE] = DirectionMode.HOME_TO_WORK.name
                     prefs[KEY_LAST_RESOLVED_DIRECTION] = ResolvedDirection.HOME_TO_WORK.name
+                    prefs.remove(KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS)
                 }
             }
         }
@@ -205,11 +232,14 @@ class PreferencesRepository(
     }
 
     companion object {
+        const val AUTO_SWAP_DURATION_MS = 60 * 60_000L
+
         private val KEY_HOME_STATION = stringPreferencesKey("home_station_json")
         private val KEY_WORK_STATION = stringPreferencesKey("work_station_json")
         private val KEY_DIRECTION_MODE = stringPreferencesKey("direction_mode")
         private val KEY_LAST_RESOLVED_DIRECTION = stringPreferencesKey("last_resolved_direction")
-        private val KEY_AUTO_SWAP_FLIPPED = booleanPreferencesKey("auto_swap_flipped")
+        private val KEY_AUTO_SWAP_UNTIL_EPOCH_MILLIS = longPreferencesKey("auto_swap_until_epoch_millis")
+        private val LEGACY_KEY_AUTO_SWAP_FLIPPED = booleanPreferencesKey("auto_swap_flipped")
         private val KEY_API_KEY_OVERRIDE = stringPreferencesKey("rdm_api_key_encrypted")
         private val KEY_DEFAULT_DELAY_THRESHOLD = intPreferencesKey("default_delay_threshold_min")
         private val KEY_PERIODIC_REFRESH_ENABLED = booleanPreferencesKey("periodic_refresh_enabled")

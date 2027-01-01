@@ -40,12 +40,10 @@ import uk.commute.railtracker.MainActivity
 import uk.commute.railtracker.R
 import uk.commute.railtracker.RailTrackerApplication
 import uk.commute.railtracker.data.preferences.UserPreferences
-import uk.commute.railtracker.domain.model.ResolvedDirection
+import uk.commute.railtracker.domain.logic.BoardFreshness
+import uk.commute.railtracker.domain.logic.RouteResolver
 import uk.commute.railtracker.domain.model.TrainService
 import uk.commute.railtracker.domain.model.TrainStatus
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 class RailTrackerWidget : GlanceAppWidget() {
 
@@ -60,40 +58,50 @@ class RailTrackerWidget : GlanceAppWidget() {
                 .collectAsState(initial = initialPrefs)
 
             GlanceTheme {
-                WidgetContent(prefs = prefs)
+                WidgetContent(
+                    prefs = prefs,
+                    nowEpochMillis = System.currentTimeMillis(),
+                )
             }
         }
     }
 }
 
 @Composable
-private fun WidgetContent(prefs: UserPreferences) {
-    val board = prefs.cachedBoard
-    val fallbackOrigin = if (prefs.lastResolvedDirection == ResolvedDirection.HOME_TO_WORK) {
-        prefs.homeStation.crs
-    } else {
-        prefs.workStation.crs
-    }
-    val fallbackDest = if (prefs.lastResolvedDirection == ResolvedDirection.HOME_TO_WORK) {
-        prefs.workStation.crs
-    } else {
-        prefs.homeStation.crs
+private fun WidgetContent(
+    prefs: UserPreferences,
+    nowEpochMillis: Long,
+) {
+    val activeRoute = RouteResolver.routeFor(
+        prefs = prefs,
+        nowEpochMillis = nowEpochMillis,
+    )
+    val routeLabel = "${activeRoute.origin.crs} → ${activeRoute.destination.crs}"
+
+    // H2: Only display cached trains when the board matches the currently active route.
+    val matchingBoard = prefs.cachedBoard?.takeIf { RouteResolver.matchesRoute(it, activeRoute) }
+    val isStale = BoardFreshness.isStale(matchingBoard, nowEpochMillis)
+    val hasError = !prefs.lastError.isNullOrBlank()
+
+    val baseUpdatedText = BoardFreshness.formatWidgetUpdatedLabel(
+        board = matchingBoard,
+        nowEpochMillis = nowEpochMillis,
+    )
+
+    val footerStatusText = when {
+        matchingBoard == null && prefs.cachedBoard != null -> "Updating $routeLabel…"
+        hasError && matchingBoard != null -> "${baseUpdatedText.removePrefix("Updated ")} • Refresh failed"
+        isStale && matchingBoard != null -> "$baseUpdatedText • Stale"
+        else -> baseUpdatedText
     }
 
-    val routeLabel = if (board != null) {
-        "${board.originCrs} → ${board.destinationCrs}"
-    } else {
-        "$fallbackOrigin → $fallbackDest"
+    val footerStatusColor = when {
+        hasError && matchingBoard != null -> ColorProvider(day = Color(0xFFB91C1C), night = Color(0xFFF87171))
+        isStale && matchingBoard != null -> ColorProvider(day = Color(0xFFB45309), night = Color(0xFFFBBF24))
+        else -> GlanceTheme.colors.onSurfaceVariant
     }
 
-    val updatedText = if (board != null) {
-        val formatted = TIME_FORMATTER.format(
-            Instant.ofEpochMilli(board.updatedEpochMillis).atZone(ZoneId.systemDefault()),
-        )
-        "Updated $formatted"
-    } else {
-        "Tap refresh to load"
-    }
+    val badgeLabel = matchingBoard?.directionSource?.badgeLabel() ?: activeRoute.source.badgeLabel()
 
     Column(
         modifier = GlanceModifier
@@ -158,7 +166,7 @@ private fun WidgetContent(prefs: UserPreferences) {
         Spacer(modifier = GlanceModifier.height(6.dp))
 
         // Compact 3-row train list
-        val trains = board?.trains.orEmpty().take(3)
+        val trains = matchingBoard?.trains.orEmpty().take(3)
         if (trains.isNotEmpty()) {
             Column(modifier = GlanceModifier.fillMaxWidth().defaultWeight()) {
                 trains.forEachIndexed { index, train ->
@@ -175,8 +183,9 @@ private fun WidgetContent(prefs: UserPreferences) {
             ) {
                 val emptyText = when {
                     prefs.effectiveApiKey.isBlank() -> "Add API key in Settings"
-                    !prefs.lastError.isNullOrBlank() -> prefs.lastError
-                    board != null -> "No upcoming trains found"
+                    hasError -> prefs.lastError.orEmpty()
+                    matchingBoard == null && prefs.cachedBoard != null -> "Updating $routeLabel…"
+                    matchingBoard != null -> "No upcoming trains found"
                     else -> "Tap refresh for live trains"
                 }
                 Text(
@@ -192,30 +201,29 @@ private fun WidgetContent(prefs: UserPreferences) {
 
         Spacer(modifier = GlanceModifier.height(4.dp))
 
-        // Footer timestamp
+        // Footer timestamp / inline error / staleness + direction badge
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = updatedText,
+                text = footerStatusText,
+                style = TextStyle(
+                    color = footerStatusColor,
+                    fontSize = 11.sp,
+                ),
+                modifier = GlanceModifier.defaultWeight(),
+                maxLines = 1,
+            )
+            Spacer(modifier = GlanceModifier.width(6.dp))
+            Text(
+                text = badgeLabel,
                 style = TextStyle(
                     color = GlanceTheme.colors.onSurfaceVariant,
-                    fontSize = 11.sp,
+                    fontSize = 10.sp,
                 ),
                 maxLines = 1,
             )
-            if (board != null) {
-                Spacer(modifier = GlanceModifier.defaultWeight())
-                Text(
-                    text = board.directionSource.badgeLabel(),
-                    style = TextStyle(
-                        color = GlanceTheme.colors.onSurfaceVariant,
-                        fontSize = 10.sp,
-                    ),
-                    maxLines = 1,
-                )
-            }
         }
     }
 }
@@ -288,5 +296,3 @@ private fun TrainWidgetRow(train: TrainService) {
         )
     }
 }
-
-private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")

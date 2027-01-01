@@ -3,6 +3,7 @@ package uk.commute.railtracker.ui.liveboard
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,11 +15,13 @@ import uk.commute.railtracker.data.CommuteRepository
 import uk.commute.railtracker.data.api.ApiResult
 import uk.commute.railtracker.data.preferences.PreferencesRepository
 import uk.commute.railtracker.data.preferences.UserPreferences
+import uk.commute.railtracker.domain.logic.BoardFreshness
+import uk.commute.railtracker.domain.logic.RouteResolver
 import uk.commute.railtracker.domain.model.DirectionMode
 import uk.commute.railtracker.domain.model.DirectionSource
 import uk.commute.railtracker.domain.model.LiveBoardData
-import uk.commute.railtracker.domain.model.ResolvedDirection
 import uk.commute.railtracker.domain.model.Station
+import java.util.concurrent.atomic.AtomicLong
 
 data class LiveBoardUiState(
     val origin: Station = Station.DEFAULT_HOME,
@@ -32,7 +35,7 @@ data class LiveBoardUiState(
     val disruptionsExpanded: Boolean = false,
 )
 
-private data class TransientState(
+internal data class TransientState(
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
     val isMissingApiKey: Boolean = false,
@@ -42,9 +45,12 @@ private data class TransientState(
 class LiveBoardViewModel(
     private val preferencesRepository: PreferencesRepository,
     private val commuteRepository: CommuteRepository,
+    private val clockMillis: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
     private val transientState = MutableStateFlow(TransientState())
+    private var refreshJob: Job? = null
+    private val refreshToken = AtomicLong(0L)
 
     val uiState: StateFlow<LiveBoardUiState> = combine(
         preferencesRepository.preferencesFlow,
@@ -57,93 +63,105 @@ class LiveBoardViewModel(
         initialValue = LiveBoardUiState(),
     )
 
-    init {
-        refresh()
+    /**
+     * Triggered when the Live Board screen starts (initial launch, returning from recents,
+     * or popping back from Settings). Refreshes if the cached board is missing, does not
+     * match the active route, or is older than [BoardFreshness.AUTO_REFRESH_AGE_MS] (2 min).
+     */
+    fun onScreenStarted() {
+        if (refreshJob?.isActive == true) return
+        viewModelScope.launch {
+            val prefs = preferencesRepository.currentPreferences()
+            val now = clockMillis()
+            val activeRoute = RouteResolver.routeFor(prefs = prefs, nowEpochMillis = now)
+            if (BoardFreshness.needsRefreshOnStart(prefs.cachedBoard, activeRoute, now)) {
+                refresh()
+            }
+        }
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            transientState.update { it.copy(isRefreshing = true, errorMessage = null, isMissingApiKey = false) }
-            when (val result = commuteRepository.refreshLiveBoard(respectAutoSwap = true, updateWidget = true)) {
-                is ApiResult.Success -> {
-                    transientState.update {
-                        it.copy(isRefreshing = false, errorMessage = null, isMissingApiKey = false)
-                    }
-                }
-                is ApiResult.Error -> {
-                    transientState.update {
-                        it.copy(
-                            isRefreshing = false,
-                            errorMessage = result.message,
-                            isMissingApiKey = result.isMissingApiKey,
-                        )
-                    }
-                }
-            }
-        }
+        launchExclusiveRefresh(toggleSwapFirst = false)
     }
 
     fun swapDirection() {
-        viewModelScope.launch {
-            transientState.update { it.copy(isRefreshing = true, errorMessage = null) }
-            when (val result = commuteRepository.swapDirectionAndRefresh()) {
-                is ApiResult.Success -> {
-                    transientState.update {
-                        it.copy(isRefreshing = false, errorMessage = null, isMissingApiKey = false)
-                    }
-                }
-                is ApiResult.Error -> {
-                    transientState.update {
-                        it.copy(
-                            isRefreshing = false,
-                            errorMessage = result.message,
-                            isMissingApiKey = result.isMissingApiKey,
-                        )
-                    }
-                }
-            }
-        }
+        launchExclusiveRefresh(toggleSwapFirst = true)
     }
 
     fun toggleDisruptionsExpanded() {
         transientState.update { it.copy(disruptionsExpanded = !it.disruptionsExpanded) }
     }
 
-    private fun buildUiState(prefs: UserPreferences, transient: TransientState): LiveBoardUiState {
-        val board = prefs.cachedBoard
-        val effectiveDir = when (prefs.directionMode) {
-            DirectionMode.HOME_TO_WORK -> ResolvedDirection.HOME_TO_WORK
-            DirectionMode.WORK_TO_HOME -> ResolvedDirection.WORK_TO_HOME
-            DirectionMode.AUTO_LOCATION -> {
-                if (prefs.autoSwapFlipped) prefs.lastResolvedDirection.flipped() else prefs.lastResolvedDirection
+    private fun launchExclusiveRefresh(toggleSwapFirst: Boolean) {
+        refreshJob?.cancel()
+        val token = refreshToken.incrementAndGet()
+
+        refreshJob = viewModelScope.launch {
+            transientState.update {
+                it.copy(isRefreshing = true, errorMessage = null, isMissingApiKey = false)
+            }
+            try {
+                if (toggleSwapFirst) {
+                    preferencesRepository.toggleSwapDirection()
+                }
+                when (val result = commuteRepository.refreshLiveBoard(respectAutoSwap = true, updateWidget = true)) {
+                    is ApiResult.Success -> {
+                        if (refreshToken.get() == token) {
+                            transientState.update {
+                                it.copy(isRefreshing = false, errorMessage = null, isMissingApiKey = false)
+                            }
+                        }
+                    }
+                    is ApiResult.Error -> {
+                        if (refreshToken.get() == token) {
+                            transientState.update {
+                                it.copy(
+                                    isRefreshing = false,
+                                    errorMessage = result.message,
+                                    isMissingApiKey = result.isMissingApiKey,
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (refreshToken.get() == token) {
+                    transientState.update { it.copy(isRefreshing = false) }
+                }
             }
         }
+    }
 
-        val (origin, dest) = if (effectiveDir == ResolvedDirection.HOME_TO_WORK) {
-            prefs.homeStation to prefs.workStation
+    internal fun buildUiState(
+        prefs: UserPreferences,
+        transient: TransientState = TransientState(),
+    ): LiveBoardUiState {
+        val now = clockMillis()
+        val activeRoute = RouteResolver.routeFor(prefs = prefs, nowEpochMillis = now)
+        val cachedBoard = prefs.cachedBoard
+        val boardMatchesRoute = RouteResolver.matchesRoute(cachedBoard, activeRoute)
+        val matchingBoard = if (boardMatchesRoute) cachedBoard else null
+
+        val badge = if (matchingBoard != null) {
+            matchingBoard.directionSource.badgeLabel()
         } else {
-            prefs.workStation to prefs.homeStation
+            activeRoute.source.badgeLabel()
         }
 
-        val boardMatchesRoute = board != null &&
-            board.originCrs.equals(origin.crs, ignoreCase = true) &&
-            board.destinationCrs.equals(dest.crs, ignoreCase = true)
-
-        val badge = when {
-            board != null && boardMatchesRoute -> board.directionSource.badgeLabel()
-            prefs.directionMode != DirectionMode.AUTO_LOCATION -> "Manual"
-            prefs.autoSwapFlipped -> DirectionSource.AUTO_SWAPPED.badgeLabel()
-            else -> DirectionSource.AUTO_CACHED.badgeLabel()
+        val effectiveError = if (transient.isRefreshing) {
+            null
+        } else {
+            transient.errorMessage ?: prefs.lastError
         }
 
         return LiveBoardUiState(
-            origin = origin,
-            destination = dest,
+            origin = activeRoute.origin,
+            destination = activeRoute.destination,
             directionBadge = badge,
             directionMode = prefs.directionMode,
-            board = board,
+            board = matchingBoard,
             isRefreshing = transient.isRefreshing,
-            errorMessage = transient.errorMessage,
+            errorMessage = effectiveError,
             isMissingApiKey = transient.isMissingApiKey || prefs.effectiveApiKey.isBlank(),
             disruptionsExpanded = transient.disruptionsExpanded,
         )

@@ -62,21 +62,21 @@ class SettingsViewModel(
     fun setHomeStation(station: Station) {
         viewModelScope.launch {
             preferencesRepository.setHomeStation(station)
-            WorkScheduler.enqueueImmediateRefresh(appContext, swapFirst = false)
+            WorkScheduler.enqueueImmediateRefresh(appContext)
         }
     }
 
     fun setWorkStation(station: Station) {
         viewModelScope.launch {
             preferencesRepository.setWorkStation(station)
-            WorkScheduler.enqueueImmediateRefresh(appContext, swapFirst = false)
+            WorkScheduler.enqueueImmediateRefresh(appContext)
         }
     }
 
     fun setDirectionMode(mode: DirectionMode) {
         viewModelScope.launch {
             preferencesRepository.setDirectionMode(mode)
-            WorkScheduler.enqueueImmediateRefresh(appContext, swapFirst = false)
+            WorkScheduler.enqueueImmediateRefresh(appContext)
         }
     }
 

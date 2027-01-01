@@ -32,6 +32,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -46,19 +47,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import uk.commute.railtracker.domain.logic.BoardFreshness
 import uk.commute.railtracker.domain.model.TrainService
 import uk.commute.railtracker.domain.model.TrainStatus
 import uk.commute.railtracker.ui.theme.LocalRailStatusColors
-import java.time.Instant
-import java.time.OffsetDateTime
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,6 +78,21 @@ fun LiveBoardScreen(
 ) {
     val routeCrs = "${uiState.origin.crs} → ${uiState.destination.crs}"
     val routeNames = "${uiState.origin.name} → ${uiState.destination.name}"
+    val statusColors = LocalRailStatusColors.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Lightweight UI-only ticker to keep relative age and 10-minute staleness badge current.
+    var nowEpochMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner, uiState.board?.updatedEpochMillis) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                nowEpochMillis = System.currentTimeMillis()
+                delay(30_000L)
+            }
+        }
+    }
+
+    val isStale = BoardFreshness.isStale(uiState.board, nowEpochMillis)
 
     Scaffold(
         topBar = {
@@ -159,6 +181,16 @@ fun LiveBoardScreen(
                         }
                     }
 
+                    // Stale data warning banner when cached board is >= 10 minutes old
+                    if (isStale && uiState.board != null) {
+                        item(key = "stale_banner") {
+                            StaleDataBanner(
+                                updatedText = BoardFreshness.formatAppUpdatedLabel(uiState.board, nowEpochMillis),
+                                onRefresh = onRefresh,
+                            )
+                        }
+                    }
+
                     // Collapsible NRCC disruption alert card
                     val nrccMessages = uiState.board?.nrccMessages.orEmpty()
                     if (nrccMessages.isNotEmpty()) {
@@ -171,7 +203,7 @@ fun LiveBoardScreen(
                         }
                     }
 
-                    // Error / missing API key card
+                    // Error / missing API key card (shown alongside stale trains when applicable)
                     if (uiState.isMissingApiKey) {
                         item(key = "missing_api_key") {
                             MissingApiKeyCard(onOpenSettings = onOpenSettings)
@@ -185,34 +217,54 @@ fun LiveBoardScreen(
                         }
                     }
 
-                    // Next 3 trains
-                    val trains = uiState.board?.trains.orEmpty().take(3)
-                    if (trains.isNotEmpty()) {
-                        items(
-                            items = trains,
-                            key = { it.serviceId },
-                        ) { train ->
-                            TrainServiceCard(
-                                train = train,
-                                destinationCrs = uiState.board?.destinationCrs ?: uiState.destination.crs,
-                            )
+                    // Next 3 trains (only shown when board matches the current route)
+                    val board = uiState.board
+                    val trains = board?.trains.orEmpty().take(3)
+                    when {
+                        trains.isNotEmpty() -> {
+                            items(
+                                items = trains,
+                                key = { it.serviceId },
+                            ) { train ->
+                                TrainServiceCard(
+                                    train = train,
+                                    destinationCrs = board?.destinationCrs ?: uiState.destination.crs,
+                                )
+                            }
                         }
-                    } else if (!uiState.isMissingApiKey && !uiState.isRefreshing && uiState.errorMessage == null) {
-                        item(key = "empty_trains") {
-                            EmptyTrainsCard(
-                                originName = uiState.origin.name,
-                                destinationName = uiState.destination.name,
-                                onRefresh = onRefresh,
-                            )
+                        board == null && !uiState.isMissingApiKey -> {
+                            if (uiState.isRefreshing || uiState.errorMessage == null) {
+                                item(key = "loading_route") {
+                                    UpdatingRouteCard(
+                                        routeCrs = routeCrs,
+                                        isRefreshing = uiState.isRefreshing,
+                                        onRefresh = onRefresh,
+                                    )
+                                }
+                            }
+                        }
+                        board != null && !uiState.isMissingApiKey && !uiState.isRefreshing && uiState.errorMessage == null -> {
+                            item(key = "empty_trains") {
+                                EmptyTrainsCard(
+                                    originName = uiState.origin.name,
+                                    destinationName = uiState.destination.name,
+                                    onRefresh = onRefresh,
+                                )
+                            }
                         }
                     }
 
-                    // Footer timestamp
+                    // Footer timestamp with relative age and staleness tint
                     item(key = "footer") {
-                        val updatedText = formatUpdatedTimestamp(
-                            generatedAt = uiState.board?.generatedAt,
-                            updatedEpochMillis = uiState.board?.updatedEpochMillis,
+                        val updatedText = BoardFreshness.formatAppUpdatedLabel(
+                            board = uiState.board,
+                            nowEpochMillis = nowEpochMillis,
                         )
+                        val footerColor = if (isStale) {
+                            statusColors.delayedContent
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -224,16 +276,105 @@ fun LiveBoardScreen(
                                 imageVector = Icons.Rounded.Schedule,
                                 contentDescription = null,
                                 modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = footerColor,
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = updatedText,
+                                text = if (isStale) "$updatedText • May be out of date" else updatedText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = footerColor,
+                                fontWeight = if (isStale) FontWeight.Medium else FontWeight.Normal,
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaleDataBanner(
+    updatedText: String,
+    onRefresh: () -> Unit,
+) {
+    val statusColors = LocalRailStatusColors.current
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = statusColors.delayedContainer,
+            contentColor = statusColors.delayedContent,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Schedule,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Departures may be out of date",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = updatedText,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            FilledTonalButton(onClick = onRefresh) {
+                Text("Refresh")
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdatingRouteCard(
+    routeCrs: String,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (isRefreshing) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                Text(
+                    text = "Updating departures for $routeCrs…",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Train,
+                    contentDescription = null,
+                    modifier = Modifier.size(32.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "No cached departures for $routeCrs yet",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FilledTonalButton(onClick = onRefresh) {
+                    Text("Load Departures")
                 }
             }
         }
@@ -544,26 +685,4 @@ private fun EmptyTrainsCard(
             }
         }
     }
-}
-
-private fun formatUpdatedTimestamp(
-    generatedAt: String?,
-    updatedEpochMillis: Long?,
-): String {
-    val formatter = DateTimeFormatter.ofPattern("HH:mm")
-    val parsedFromDarwin = generatedAt?.takeIf { it.isNotBlank() }?.let { raw ->
-        runCatching {
-            OffsetDateTime.parse(raw).atZoneSameInstant(ZoneId.systemDefault()).format(formatter)
-        }.getOrNull()
-    }
-    if (parsedFromDarwin != null) {
-        return "Updated $parsedFromDarwin"
-    }
-    if (updatedEpochMillis != null && updatedEpochMillis > 0L) {
-        val formatted = Instant.ofEpochMilli(updatedEpochMillis)
-            .atZone(ZoneId.systemDefault())
-            .format(formatter)
-        return "Updated $formatted"
-    }
-    return "Not updated yet"
 }
